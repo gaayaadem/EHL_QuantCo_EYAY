@@ -82,7 +82,8 @@ def decisions_from_estimates(
         if nb_index:
             prior = neighbors.lookup(nb_index, it.description, it.qty)
             post = neighbors.blend(post, prior)
-        out.append(decide.decide(post, n_opponents=n_opponents, stage=stage))
+        out.append(decide.decide(post, n_opponents=n_opponents, stage=stage,
+                                 calib=(calib_bias, calib_spread)))
     return out
 
 

@@ -42,8 +42,10 @@ DEFAULT_SPREAD = 1.30
 MIN_PAIRS_FOR_ERM = 25
 ONE_SIDED_MULT = 1.6      # for [lo, inf), treat t as log-uniform on [lo, 1.6*lo]
 
-_BIAS_GRID = [-0.8, -0.7, -0.6, -0.5, -0.45, -0.4, -0.35, -0.3, -0.25, -0.2, -0.1, 0.0]
-_SPREAD_GRID = [1.0, 1.15, 1.3, 1.5, 1.8]
+#: Increments applied ON TOP of the calibration already in force, not absolutes.
+_BIAS_DELTA_GRID = [-0.4, -0.3, -0.2, -0.15, -0.1, -0.05, 0.0,
+                    0.05, 0.1, 0.15, 0.2, 0.3, 0.4]
+_SPREAD_DELTA_GRID = [0.8, 0.9, 1.0, 1.1, 1.25, 1.4]
 
 
 def pairs(conn: sqlite3.Connection) -> list[tuple[float, float, float, float | None]]:
@@ -60,7 +62,7 @@ def pairs(conn: sqlite3.Connection) -> list[tuple[float, float, float, float | N
         SELECT s.t_hat, s.sigma_log, s.p_covered, b.lo, b.hi
         FROM submissions s JOIN brackets b
           ON s.game_id = b.game_id AND s.idx = b.idx
-        WHERE s.stage IN ('refined', 'fast') AND s.t_hat > 0
+        WHERE s.stage IN ('refined', 'fast', 'ensemble') AND s.t_hat > 0
           AND s.p_covered IS NOT NULL
         GROUP BY s.game_id, s.idx
         """
@@ -74,6 +76,28 @@ def pairs(conn: sqlite3.Connection) -> list[tuple[float, float, float, float | N
         median = r["t_hat"] / max(p_cov, 1e-6)
         out.append((median, r["sigma_log"] or 0.55, r["lo"], r["hi"]))
     return out
+
+
+def applied(conn: sqlite3.Connection) -> tuple[float, float]:
+    """The calibration that was actually in force when those rows were made.
+
+    The stored median already has that bias baked in, so an ERM fit over these
+    rows measures an INCREMENT on top of it, not an absolute correction.
+    Returning the increment as if it were absolute silently double-applies it.
+    """
+    row = conn.execute(
+        """
+        SELECT AVG(calib_bias) b, AVG(calib_spread) s
+        FROM (SELECT calib_bias, calib_spread FROM submissions s
+              JOIN brackets br ON s.game_id = br.game_id AND s.idx = br.idx
+              WHERE s.stage IN ('refined','fast','ensemble')
+                AND s.p_covered IS NOT NULL AND s.calib_bias IS NOT NULL
+              GROUP BY s.game_id, s.idx)
+        """
+    ).fetchone()
+    if row is None or row["b"] is None:
+        return DEFAULT_BIAS, DEFAULT_SPREAD
+    return float(row["b"]), float(row["s"] or 1.0)
 
 
 def _p_fair(a: float, lo: float, hi: float | None) -> float:
@@ -110,20 +134,24 @@ def current(conn: sqlite3.Connection) -> tuple[float, float]:
     if len(rows) < MIN_PAIRS_FOR_ERM:
         return DEFAULT_BIAS, DEFAULT_SPREAD
 
-    best = (DEFAULT_BIAS, DEFAULT_SPREAD)
+    # These grids are INCREMENTS on the calibration already baked into `rows`.
+    best_d = (0.0, 1.0)
     best_val = -1.0
-    for bias in _BIAS_GRID:
-        for spread in _SPREAD_GRID:
-            val = _income(rows, bias, spread)
+    for d_bias in _BIAS_DELTA_GRID:
+        for d_spread in _SPREAD_DELTA_GRID:
+            val = _income(rows, d_bias, d_spread)
             if val > best_val:
-                best_val, best = val, (bias, spread)
+                best_val, best_d = val, (d_bias, d_spread)
+
+    base_bias, base_spread = applied(conn)
+    absolute = (base_bias + best_d[0], base_spread * best_d[1])
 
     # Shrink toward the default while the sample is still small, so one odd
     # round cannot swing the whole strategy.
     w = min(1.0, len(rows) / 120.0)
-    bias = w * best[0] + (1 - w) * DEFAULT_BIAS
-    spread = w * best[1] + (1 - w) * DEFAULT_SPREAD
-    return round(bias, 3), round(spread, 3)
+    bias = w * absolute[0] + (1 - w) * DEFAULT_BIAS
+    spread = w * absolute[1] + (1 - w) * DEFAULT_SPREAD
+    return round(bias, 3), round(max(spread, 1.0), 3)
 
 
 def report(conn: sqlite3.Connection) -> str:
@@ -131,12 +159,11 @@ def report(conn: sqlite3.Connection) -> str:
     if not rows:
         return f"calibration: no paired rows yet; using defaults ({DEFAULT_BIAS}, {DEFAULT_SPREAD})"
     b, s = current(conn)
+    ab, asp = applied(conn)
+    # `rows` already carry (ab, asp), so the status quo is the zero increment.
     base = _income(rows, 0.0, 1.0)
-    tuned = _income(rows, b, s)
+    tuned = _income(rows, b - ab, (s / asp) if asp else 1.0)
     mode = "ERM" if len(rows) >= MIN_PAIRS_FOR_ERM else "default (too few pairs)"
-    return (
-        f"calibration [{mode}]: n={len(rows)} bias={b:+.3f} spread={s:.2f} | "
-        f"expected income {base:.0f} -> {tuned:.0f} "
-        f"({(tuned / base - 1) * 100:+.0f}%)" if base > 0 else
-        f"calibration [{mode}]: n={len(rows)} bias={b:+.3f} spread={s:.2f}"
-    )
+    delta = f" | expected income {base:.0f} -> {tuned:.0f} ({(tuned / base - 1) * 100:+.0f}%)" if base > 0 else ""
+    return (f"calibration [{mode}]: n={len(rows)} applied=({ab:+.2f},{asp:.2f}) "
+            f"-> next=({b:+.3f},{s:.2f}){delta}")

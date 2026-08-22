@@ -79,7 +79,9 @@ CREATE TABLE IF NOT EXISTS policy_cache (
 
 #: Columns added after the first schema shipped. CREATE TABLE IF NOT EXISTS will
 #: not add them to an existing database, so apply them explicitly.
-_MIGRATIONS = [("submissions", "p_covered", "REAL")]
+_MIGRATIONS = [("submissions", "p_covered", "REAL"),
+               ("submissions", "calib_bias", "REAL"),
+               ("submissions", "calib_spread", "REAL")]
 
 
 def connect(path: Path | None = None) -> sqlite3.Connection:
@@ -148,16 +150,18 @@ def upsert_line_items(conn: sqlite3.Connection, game_id: int, items: Iterable[An
 def record_submission(conn: sqlite3.Connection, game_id: int, decisions: Iterable[Any]) -> int:
     rows = [
         (game_id, d.index, d.charge_price, d.acceptance_limit, d.stage,
-         d.t_hat, d.sigma_log, d.p_covered, _now())
+         d.t_hat, d.sigma_log, d.p_covered, d.calib_bias, d.calib_spread, _now())
         for d in decisions
     ]
     conn.executemany(
         "INSERT INTO submissions"
-        " (game_id, idx, a, b, stage, t_hat, sigma_log, p_covered, sent_at)"
-        " VALUES (?,?,?,?,?,?,?,?,?)"
+        " (game_id, idx, a, b, stage, t_hat, sigma_log, p_covered,"
+        "  calib_bias, calib_spread, sent_at)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?)"
         " ON CONFLICT(game_id, idx, stage) DO UPDATE SET"
         " a=excluded.a, b=excluded.b, t_hat=excluded.t_hat,"
         " sigma_log=excluded.sigma_log, p_covered=excluded.p_covered,"
+        " calib_bias=excluded.calib_bias, calib_spread=excluded.calib_spread,"
         " sent_at=excluded.sent_at",
         rows,
     )

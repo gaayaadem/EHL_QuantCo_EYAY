@@ -148,6 +148,10 @@ class Decision(BaseModel):
     sigma_log: float = 0.0
     p_covered: float = 1.0
     stage: Literal["blind", "fast", "refined", "ensemble", "manual"] = "blind"
+    #: The calibration actually applied when this decision was made. Recorded so
+    #: the ERM fit can tell an absolute correction from an incremental one.
+    calib_bias: float = 0.0
+    calib_spread: float = 1.0
     rationale: str = ""
 
     def to_api(self) -> dict:

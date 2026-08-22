@@ -109,6 +109,7 @@ def decide(
     n_opponents: int = config.N_OPPONENTS_DEFAULT,
     accept_curve=None,
     stage: str = "fast",
+    calib: tuple[float, float] = (0.0, 1.0),
 ) -> Decision:
     a, rev = optimal_charge(post, n_opponents, accept_curve)
     b = optimal_accept_limit(post)
@@ -121,6 +122,8 @@ def decide(
         sigma_log=post.sigma_log,
         p_covered=post.p_covered,
         stage=stage,  # type: ignore[arg-type]
+        calib_bias=calib[0],
+        calib_spread=calib[1],
         rationale=(
             f"cat={post.category} qty={post.qty:g} "
             f"P(t>=a)={s_at_a:.2f} E[rev]={rev:.0f} p_cov={post.p_covered:.2f}"

@@ -13,6 +13,7 @@ fingerprints and fails loudly.
 """
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -83,6 +84,39 @@ def scan_tracked() -> list[str]:
     return findings
 
 
+#: Credential shapes that must never appear in a tracked file. The team key was
+#: hardcoded into starter_script.py and pushed to a public repo during this
+#: build, so this check is not hypothetical.
+SECRET_PATTERNS = (
+    ("OpenAI key", re.compile(r"sk-(proj-)?[A-Za-z0-9_\-]{20,}")),
+    ("team API key (uuid)", re.compile(
+        r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")),
+)
+
+
+def scan_secrets() -> list[str]:
+    """Credentials in tracked files, and in git history."""
+    findings = []
+    for rel in tracked_files():
+        p = config.ROOT / rel
+        if not p.exists() or p.suffix.lower() in {".pdf", ".jpg", ".png", ".lock"}:
+            continue
+        try:
+            text = p.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for label, pat in SECRET_PATTERNS:
+            if pat.search(text):
+                findings.append(f"SECRET ({label}) in tracked file: {rel}")
+
+    rc, out = _git("log", "--all", "-S", "sk-proj-", "--oneline")
+    if rc == 0 and out.strip():
+        findings.append(
+            f"SECRET (OpenAI key) appears in git HISTORY: {out.strip().splitlines()[0]}"
+        )
+    return findings
+
+
 def scan_untracked_but_unignored() -> list[str]:
     """Claim data sitting in the tree that .gitignore is NOT covering."""
     rc, out = _git("status", "--porcelain", "--untracked-files=all")
@@ -105,7 +139,7 @@ def main(argv: list[str]) -> int:
         print("guard: .gitignore is in place for when you run `git init`.")
         return 0
 
-    findings = scan_tracked() + scan_untracked_but_unignored()
+    findings = scan_tracked() + scan_untracked_but_unignored() + scan_secrets()
     if not findings:
         print("guard: OK - no claim data tracked or committable.")
         return 0
