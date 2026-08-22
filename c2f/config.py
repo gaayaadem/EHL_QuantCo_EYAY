@@ -68,6 +68,25 @@ T_REFINED = 45.0   # + coverage judgement + photo
 T_WATCHDOG = 55.0  # freeze and submit whatever we have, no matter what
 SUBMIT_DEADLINE = 60.0
 
+# ---------------------------------------------------------------- failover
+# Two machines can run the same tournament for redundancy. They cannot see each
+# other, and the submission API is LAST-WRITE-WINS, so without ordering the
+# backup could silently overwrite a better answer from the primary with a worse
+# one - the same race that cost us when several runners ran locally.
+#
+# The ordering is enforced purely with time, which needs no coordination:
+#   primary : normal ladder, then RE-SENDS its best answer at T_CONFIRM.
+#   backup  : same ladder but stops early (T_BACKUP_WATCHDOG), never re-sends.
+#
+# So while the primary is alive its confirm write is always last and always
+# wins. If the primary is dead, the backup's earlier write is the only one and
+# it stands. No heartbeat, no shared state, no split-brain.
+C2F_ROLE = os.environ.get("C2F_ROLE", "primary").strip().lower()
+IS_BACKUP = C2F_ROLE == "backup"
+
+T_CONFIRM = 50.0            # primary re-sends its best here, to win the last write
+T_BACKUP_WATCHDOG = 38.0    # backup must be finished before the primary confirms
+
 SCHEDULE_POLL_S = 20.0     # how often to refresh the game schedule
 PRE_ARM_S = 30.0           # spin up the round worker this long before start_time
 CLOCK_SKEW_GUARD_S = 0.5   # assume our clock may be this far ahead of the server

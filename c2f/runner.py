@@ -92,7 +92,8 @@ def play(game_id: int, start_time: dt.datetime, dry_run: bool = False) -> None:
     # In a replay the real start_time is long past, so measure the budget from
     # now instead - otherwise the watchdog fires before the first model call.
     t_zero = _now() if dry_run else start_time
-    deadline = t_zero + dt.timedelta(seconds=config.T_WATCHDOG)
+    budget = config.T_BACKUP_WATCHDOG if config.IS_BACKUP else config.T_WATCHDOG
+    deadline = t_zero + dt.timedelta(seconds=budget)
     conn = store.connect()
     best: list[Decision] = []
 
@@ -218,6 +219,19 @@ def play(game_id: int, start_time: dt.datetime, dry_run: bool = False) -> None:
                                           spread, nb_index)
             send(ds, label)
 
+    # The primary re-sends its best answer late so that, whenever it is alive,
+    # its write is the last one the server sees and the backup can never
+    # overwrite it. Costs one extra API call and nothing else.
+    if best and not dry_run and not config.IS_BACKUP:
+        wait = (t_zero + dt.timedelta(seconds=config.T_CONFIRM) - _now()).total_seconds()
+        if wait > 0:
+            time.sleep(wait)
+        try:
+            api.submit(game_id, best)
+            log(f"  confirmed {len(best)} items at T+{elapsed():.1f}s (primary wins last write)")
+        except Exception as e:
+            log(f"  !! confirm failed: {e}")
+
     log(f"  round done at T+{elapsed():.1f}s; final stage = "
         f"{best[0].stage if best else 'none'}")
     store.log_event("round_end", {
@@ -241,18 +255,54 @@ def _opponent_count() -> int:
 _CALIB_CACHE: tuple[float, float] | None = None
 
 
+#: Portable snapshot of the fitted calibration. The standby machine has no
+#: submission history of its own, so without this it would cold-start at the
+#: defaults - materially worse than what the primary has learned. Copy this one
+#: small file across (or sync it) and the standby inherits the fit immediately.
+CALIB_FILE = config.STATE_DIR / "calibration.json"
+
+
 def refresh_calibration(conn) -> tuple[float, float]:
     """Recompute the calibration. Call BETWEEN rounds, never inside one."""
     global _CALIB_CACHE
     try:
         from c2f import calibrate
         t0 = time.time()
+        n_pairs = len(calibrate.pairs(conn))
+        if n_pairs < calibrate.MIN_PAIRS_FOR_ERM:
+            # Cold machine: prefer a snapshot from the primary over the defaults.
+            snap = _load_calib_snapshot()
+            if snap:
+                _CALIB_CACHE = snap
+                log(f"  calibration: only {n_pairs} local pairs; using snapshot "
+                    f"bias={snap[0]:+.3f} spread={snap[1]:.2f}")
+                return _CALIB_CACHE
         _CALIB_CACHE = calibrate.current(conn)
         log(f"  calibration refreshed in {time.time() - t0:.1f}s -> "
             f"bias={_CALIB_CACHE[0]:+.3f} spread={_CALIB_CACHE[1]:.2f}")
+        _save_calib_snapshot(_CALIB_CACHE, n_pairs)
     except Exception as e:
         log(f"  calibration refresh failed: {e}")
     return _CALIB_CACHE or (calibrate_default())
+
+
+def _save_calib_snapshot(calib: tuple[float, float], n_pairs: int) -> None:
+    import json
+    try:
+        CALIB_FILE.write_text(json.dumps(
+            {"bias": calib[0], "spread": calib[1], "n_pairs": n_pairs,
+             "saved_at": _now().isoformat()}), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _load_calib_snapshot() -> tuple[float, float] | None:
+    import json
+    try:
+        d = json.loads(CALIB_FILE.read_text(encoding="utf-8"))
+        return float(d["bias"]), float(d["spread"])
+    except Exception:
+        return None
 
 
 def calibrate_default() -> tuple[float, float]:
@@ -308,7 +358,8 @@ def _pid_alive(pid: int) -> bool:
 
 
 def main_loop(dry_run: bool = False) -> None:
-    log(f"runner starting (dry_run={dry_run})")
+    log(f"runner starting (dry_run={dry_run}) role={config.C2F_ROLE.upper()}"
+        f"{' [standby: stops at T+%.0fs, never re-sends]' % config.T_BACKUP_WATCHDOG if config.IS_BACKUP else ''}")
     if not config.TEAM_API_KEY:
         log("!! TEAM_API_KEY missing - cannot submit")
         return
