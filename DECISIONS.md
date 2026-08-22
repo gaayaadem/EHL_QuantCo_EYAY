@@ -149,3 +149,46 @@ section last. Reconcile against the official handout / organiser answers.
   stops matching, a loose "line starts with an integer" scan still yields line
   items. Returning zero items forfeits the entire round, so this failure mode is
   worth the extra code.
+
+## Post-game-13 tuning round (competitor-data review)
+
+- **Root cause of the income gap was `ONE_SIDED_MULT`, not the bias itself.**
+  ~40% of brackets are one-sided `[lo, inf)`. At 1.6 the ERM objective credited
+  phantom upside there and recommended bias `+0.27`, which would charge a median
+  **1.28x the proven-fair floor** - i.e. straight into fraud. Set to **1.35**,
+  grounded in the observed two-sided `hi/lo` median of 1.34 (n=78). ERM then
+  recommends a sane `-0.08`.
+- Added `BIAS_CAP = +0.15` / `BIAS_FLOOR = -0.45` as a hard rail so no future
+  fit can push us to charge materially above the model's own estimate.
+- ERM bias delta grid extended to `+0.6` (was saturating at the old `+0.4`
+  ceiling, hiding the true optimum) and shrinkage denominator `120 -> 90`.
+- **Live effect: median `a/t_floor` moved 0.53 -> 0.66 -> 0.77** across games
+  12-13, 15-17, 18, versus the field benchmark of ~0.67. Rank 5 -> 3.
+
+### Cost side deliberately left alone
+
+A counterfactual sweep of the `b` bias over games 7-13 showed total cost is
+**flat (~225k) across the whole range** - raising `b` only trades wrongful-
+rejection penalties for accepted fraud. Our 471 wrongful rejections are the
+correct price of uncertainty, not a defect. We accept only 10% of fraud thrown
+at us, the best of all 17 teams.
+
+### Stronger models do NOT help (tested, rejected)
+
+With ~$300 of additional budget available, backtested on labelled games 14-16:
+
+| model | log-MAE | exp. income (game 15) | latency |
+| --- | --- | --- | --- |
+| gpt-5.4-mini / low | 0.755 | **47,917** | 9s |
+| gpt-5.4 / medium   | 0.706 | -      | 34s |
+| gpt-5.5 / low      | **0.694** | 41,866 | 14s |
+
+`gpt-5.5` is measurably more *accurate* yet earns **less**. Under this payoff
+the objective is landing UNDER `t`, not being close to it, so a better central
+estimate does not convert into income. Kept `gpt-5.4-mini`. Budget is not the
+constraint; the asymmetric loss is.
+
+- Multi-key pool added (`OPENAI_API_KEYS`, round-robin in `valuate.client()`)
+  for rate-limit resilience, not for model upgrades.
+- `guard.py` now skips itself when scanning for secrets - it necessarily
+  contains the detection regexes, which produced a permanent false positive.

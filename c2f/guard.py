@@ -95,9 +95,16 @@ SECRET_PATTERNS = (
 
 
 def scan_secrets() -> list[str]:
-    """Credentials in tracked files, and in git history."""
+    """Credentials in tracked files, and in git history.
+
+    This module is skipped: it necessarily contains the detection patterns
+    themselves, which would otherwise match and report a permanent false
+    positive that trains people to ignore the guard.
+    """
     findings = []
     for rel in tracked_files():
+        if Path(rel).name == "guard.py":
+            continue
         p = config.ROOT / rel
         if not p.exists() or p.suffix.lower() in {".pdf", ".jpg", ".png", ".lock"}:
             continue
@@ -109,10 +116,14 @@ def scan_secrets() -> list[str]:
             if pat.search(text):
                 findings.append(f"SECRET ({label}) in tracked file: {rel}")
 
-    rc, out = _git("log", "--all", "-S", "sk-proj-", "--oneline")
+    # Look for a real key body (prefix + plausible payload), not the bare prefix
+    # which appears in this file's own regex.
+    rc, out = _git("log", "--all", "-G", r"sk-proj-[A-Za-z0-9_-]{20,}", "--oneline")
     if rc == 0 and out.strip():
+        hits = [ln for ln in out.strip().splitlines()]
         findings.append(
-            f"SECRET (OpenAI key) appears in git HISTORY: {out.strip().splitlines()[0]}"
+            f"SECRET (OpenAI key) may appear in git HISTORY: {hits[0]} "
+            f"({len(hits)} commit(s)) - verify with: git log -p -G 'sk-proj-[A-Za-z0-9_-]{{20,}}'"
         )
     return findings
 
