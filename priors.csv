@@ -1,0 +1,46 @@
+# USER-OWNED. Every number is an ESTIMATE of German trade rates and needs review.
+#
+# mu_eur_gross = typical GROSS price per single unit, INCLUDING 19% VAT.
+#   The rules say "Always submit the gross total", so the whole price book is
+#   kept in gross euros. t for a line item is modelled as qty * unit_price.
+# sigma_log    = sd of log(unit price); 0.35 ~= +/-40%, 0.9 ~= wide open.
+#   This is the TOTAL initial uncertainty; pricebook.py splits it into an
+#   epistemic part (shrinks as brackets arrive) and an aleatoric part (does not).
+category,unit,mu_eur_gross,sigma_log,source
+flooring_removal,m2,22.0,0.45,ESTIMATE
+drying_device_day,day,25.0,0.50,ESTIMATE
+drying_setup,job,180.0,0.55,ESTIMATE
+moisture_measurement,job,150.0,0.55,ESTIMATE
+debris_disposal,m3,140.0,0.55,ESTIMATE
+laminate_install,m2,30.0,0.40,ESTIMATE
+parquet_install,m2,60.0,0.45,ESTIMATE
+vinyl_carpet_install,m2,30.0,0.45,ESTIMATE
+screed_install,m2,45.0,0.45,ESTIMATE
+skirting_board,lfm,12.0,0.45,ESTIMATE
+tiling,m2,80.0,0.45,ESTIMATE
+drywall,m2,60.0,0.45,ESTIMATE
+plastering,m2,40.0,0.45,ESTIMATE
+painting,m2,16.0,0.45,ESTIMATE
+wallpapering,m2,19.0,0.45,ESTIMATE
+plumber_hour,h,90.0,0.35,ESTIMATE
+electrician_hour,h,85.0,0.35,ESTIMATE
+carpenter_hour,h,80.0,0.35,ESTIMATE
+roofer_hour,h,80.0,0.35,ESTIMATE
+helper_hour,h,50.0,0.40,ESTIMATE
+emergency_callout,job,140.0,0.55,ESTIMATE
+roof_tile_repair,m2,70.0,0.50,ESTIMATE
+roof_membrane,m2,40.0,0.50,ESTIMATE
+gutter_repair,lfm,60.0,0.50,ESTIMATE
+scaffolding,m2,12.0,0.50,ESTIMATE
+facade_repair,m2,80.0,0.50,ESTIMATE
+lock_replacement,piece,130.0,0.50,ESTIMATE
+door_replacement,piece,700.0,0.50,ESTIMATE
+window_repair,piece,350.0,0.55,ESTIMATE
+glazing,m2,250.0,0.50,ESTIMATE
+windshield,piece,600.0,0.45,ESTIMATE
+bodywork_hour,h,150.0,0.40,ESTIMATE
+paint_vehicle,panel,500.0,0.50,ESTIMATE
+material_generic,job,120.0,0.70,ESTIMATE
+travel_km,km,1.10,0.40,ESTIMATE
+equipment_rental,day,50.0,0.55,ESTIMATE
+unknown,job,100.0,0.90,ESTIMATE

@@ -1,0 +1,115 @@
+# DECISIONS
+
+Every assumption and design choice made while building, one line each, newest
+section last. Reconcile against the official handout / organiser answers.
+
+## Corrections to the original brief (verified against the real game)
+
+- **Submission is PER LINE ITEM, not per case.** `PUT /api/games/{id}/submissions`
+  takes `[{index, charge_price, acceptance_limit}]`. Observed item counts: 18, 7,
+  2, 15, 17, 2, 6, 39, 16.
+- **Invoices contain NO prices.** The `TOTAL` column is blank - that is the
+  number we supply. So the LLM does not extract prices; it estimates them.
+- **Penalties are fully specified, not TBD.** Lawyer penalty is exactly `0.5a`;
+  accepted-fraud cap `c >= 4t`. No constant was left to guess.
+- **`b` belongs BELOW `t_hat`, not above.** The brief's `b = t_hat + 1.5*sigma`
+  is backwards under the real payoff table. Derivation in `c2f/decide.py`;
+  simulation puts our rule at 5.7x the brief's rule (net 745,975 vs 130,394),
+  almost entirely on the cost side.
+- **`a < t_hat < b` is NOT an invariant.** The brief asserted it; it is false.
+  Both `a` and `b` sit below `t_hat`, and `b < a` is common and correct - they
+  answer different questions.
+- **Outcomes are public, not manually entered.** The `/leaderboard/api`
+  endpoints need no authentication and reveal every team's charge and every
+  accept/reject, so L5 feedback is fully automatic.
+- **Manual/dashboard submission was dropped.** 96 rounds x 60s across a 20-hour
+  overnight schedule; a human-in-the-loop design would forfeit most of the
+  tournament. User confirmed fully autonomous.
+- **Per-case `t` is not summed from line items.** Each line item is one trade at
+  one quantity, so `t_i = qty_i * unit_price` exactly - a lognormal, no
+  Gaussian-sum approximation needed. The brief's `sigma^2 = sum(qty_i^2 sigma_i^2)`
+  applied to a whole-case `t` that we never actually submit.
+
+## Game mechanics established by reconciliation (not guesses)
+
+- `amount` in the transactions feed = **what the issuer received**, confirmed by
+  `sum(amount over issuer rows) == income` to the cent for all 17 teams.
+- Do-nothing cost `== 1.5 * sum(fair charges faced)`, confirmed exactly
+  (8,945.06 x 1.5 = 13,417.59). This pins the 0.5a penalty.
+- Therefore: rejected+`amount>0` => `a <= t` and `a == amount`;
+  rejected+`amount==0` => `a > t`; accepted rows are ambiguous.
+- **A fair charge is paid by every opponent regardless of accept/reject.** The
+  issuer's payoff does not depend on opponent behaviour at all when `a <= t`.
+- **There is no penalty for overcharging as issuer** - only forfeited income.
+  This makes a doubtful item free optionality, which drives the `MIN_P_COVERED`
+  floor.
+
+## Modelling choices (ours, revisit if wrong)
+
+- `t` per line item modelled as lognormal-with-atom-at-zero: `t = 0` with prob
+  `1 - p_covered`, else `LogNormal(mu, sigma)`. The atom is required because the
+  rules state `t = 0` exactly for uncovered items.
+- **Charge clamped at the conditional median (`z <= 0`).** Unclamped, `argmax
+  a*S(a)` solves `Mills(z) = 1/sigma` and turns positive above `sigma ~ 0.8`,
+  i.e. a vague posterior would justify charging above our own best guess purely
+  on the lognormal right tail. Judged a modelling artifact, not knowledge.
+- **Calibration is empirical risk minimisation, not moment matching.** The median
+  residual says the model is ~4% unbiased about where `t` sits, which is true and
+  useless: charging at the centre fails half the time. We optimise expected
+  income over historical brackets instead.
+- **Widening `sigma` is deliberately not the main calibration lever**, because of
+  the Mills-ratio effect above - it pulls the charge back up. A direct log shift
+  (`bias`) is the honest control.
+- Cold-start calibration `(bias, spread) = (-0.30, 1.30)`, softer than the raw
+  optimum on 40 points to avoid overfitting; ERM takes over at 25+ paired rows
+  and shrinks toward the default until 120.
+- `t` assumed **log-uniform inside its recovered bracket** when scoring
+  calibration; one-sided `[lo, inf)` brackets capped at `1.6*lo` so an unknown
+  ceiling cannot dominate the objective. `ONE_SIDED_MULT` is a guess.
+- Rows without `p_covered` (games 7-8, pre-schema-change) are **excluded** from
+  calibration rather than approximated - `t_hat` is coverage-weighted and mixing
+  it with the conditional median double-counts coverage doubt.
+- Blind fallback `a = 150`: provably fair on 19 of 61 historical line items, and
+  the guaranteed-income curve is nearly flat from 125 to 300.
+- Price book (`categories.py`, `priors.csv`) is currently **only a cold-start
+  fallback**, not in the hot path - see Open questions.
+
+## Operational
+
+- `pyzipper` instead of shelling out to `7z` as the starter script does: 7-Zip is
+  not installed here, and it removes a subprocess from the 60s hot path.
+- Invoice parsing is **deterministic** (pdfplumber word coordinates, fixed
+  columns POS@51/DESC@84/AMOUNT@412/UNIT@430), not an LLM call. Frees the whole
+  budget for valuation and cannot hallucinate a line item.
+- Staged submission ladder relies on the documented last-write-wins behaviour.
+- `gpt-5.4-mini` chunked does 39 items in 12.8s; a single un-chunked `gpt-5.4`
+  call on the same case took 70s and blew the watchdog in game 8.
+- Chunks each receive the **full** policy and damage description; only the
+  line-item list is split, so no coverage context is lost.
+- Runner holds a PID lockfile. Three instances were accidentally live at once
+  during development; they race on last-write-wins and the loser's worse stage
+  can silently overwrite the winner's.
+
+## Compliance
+
+- Organiser rule (2026-08-22): claim data must not be committed to a public repo,
+  on pain of ranking penalties. `.gitignore` excludes `cases/`, all PDFs/images,
+  `state/`, `logs/`; `python -m c2f.guard` actively scans the tree and git index.
+- Public leaderboard scraping: user confirmed acceptable as published results. It
+  is the official leaderboard UI's own API and exposes completed rounds only.
+- **We never try a released key against a not-yet-released case**, even though
+  all 101 archives are local - that would be obtaining a case early.
+
+## Open questions for the organisers / user
+
+- What is the absolute floor on the accepted-fraud cap `c`? Stated only as
+  `c >= 4t` and "never below an absolute floor". Affects how much upside there is
+  in charging high on items we believe are uncovered.
+- Is post-hoc scraping of the public transactions view definitely in bounds?
+  Worth a direct confirmation given it is our main edge.
+- `priors.csv` numbers are all marked ESTIMATE and need review, though they
+  currently only matter as a fallback.
+- Should the price book be revived as a **description-similarity prior**? We now
+  have brackets joined to line-item text, and repeated descriptions ("Vehicle
+  costs" appeared 4x in one case with consistent brackets) suggest nearest
+  neighbour on past descriptions would beat the category enum.

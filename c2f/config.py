@@ -1,0 +1,111 @@
+"""All tunable constants. Nothing numeric is hardcoded elsewhere."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CASES_DIR = ROOT / "cases"
+STATE_DIR = ROOT / "state"
+LOGS_DIR = ROOT / "logs"
+WORK_DIR = STATE_DIR / "work"
+DB_PATH = STATE_DIR / "c2f.sqlite"
+PRIORS_CSV = ROOT / "priors.csv"
+
+for _d in (STATE_DIR, LOGS_DIR, WORK_DIR):
+    _d.mkdir(parents=True, exist_ok=True)
+
+
+def _load_dotenv(path: Path = ROOT / ".env") -> None:
+    if not path.exists():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, _, v = line.partition("=")
+        os.environ.setdefault(k.strip(), v.strip())
+
+
+_load_dotenv()
+
+# ---------------------------------------------------------------- endpoints
+BASE_URL = "https://c2f.public.quantco.cloud"
+API_URL = f"{BASE_URL}/api"               # authed: needs X-API-Key
+LEADERBOARD_API = f"{BASE_URL}/leaderboard/api"   # public, no auth
+
+TEAM_API_KEY = os.environ.get("TEAM_API_KEY", "").strip()
+TEAM_NAME = os.environ.get("TEAM_NAME", "").strip()
+OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "").strip()
+
+# ---------------------------------------------------------------- models
+# Measured 2026-08-22 on a 32k-token payload with a strict JSON schema:
+# gpt-5.4-mini 5.5s, gpt-5.4 5.3s at reasoning.effort="low".
+# NB "minimal" is NOT a valid effort for the 5.4 line; use none|low|medium|high|xhigh.
+MODEL_INVOICE = "gpt-5.4-mini"     # fast stage: 12.8s chunked on a 39-item case
+MODEL_POLICY = "gpt-5.4"           # coverage judgement: highest-value call, use the big model
+MODEL_VISION = "gpt-5.4-mini"      # photo consistency check
+REASONING_EFFORT = "low"
+OPENAI_TIMEOUT_S = 25.0
+# Long invoices are split into parallel chunks so latency tracks the policy
+# length, not the item count. Game 8 had 39 items and one call overran the
+# 55s watchdog.
+VALUATION_CHUNK_SIZE = 10
+OPENAI_MAX_RETRIES = 1
+
+# ---------------------------------------------------------------- timing
+# Hard window is 60s from game start_time. Staged submission ladder, seconds after T0.
+T_BLIND = 2.0      # decrypt + count items -> submit flat fallback immediately
+T_FAST = 15.0      # invoice extraction + price book
+T_REFINED = 45.0   # + coverage judgement + photo
+T_WATCHDOG = 55.0  # freeze and submit whatever we have, no matter what
+SUBMIT_DEADLINE = 60.0
+
+SCHEDULE_POLL_S = 20.0     # how often to refresh the game schedule
+PRE_ARM_S = 30.0           # spin up the round worker this long before start_time
+CLOCK_SKEW_GUARD_S = 0.5   # assume our clock may be this far ahead of the server
+
+# ---------------------------------------------------------------- game rules
+# From GAME_DESCRIPTION.md. These are facts, not tunables.
+LAWYER_PENALTY_RATE = 0.5   # wrongful rejection costs the insurer a + 0.5a
+CAP_MULTIPLE = 4.0          # accepted-fraud payment cap c >= 4t
+N_OPPONENTS_DEFAULT = 16    # refreshed from /standings at runtime
+
+# ---------------------------------------------------------------- decisions
+# b*: accept iff P(t >= a) > ACCEPT_PROB_THRESHOLD.
+# Derived: E[cost|accept] ~ a vs E[cost|reject] = 1.5*a*P(t>=a) -> threshold 1/1.5 = 2/3.
+ACCEPT_PROB_THRESHOLD = 1.0 / (1.0 + LAWYER_PENALTY_RATE)   # = 2/3
+
+# a*: argmax over a grid of the revenue functional. Grid is in units of sigma_log.
+CHARGE_GRID_LO_Z = -4.0
+# Never charge above the conditional median of t. The unconstrained optimum of
+# a*S(a) for a lognormal has first-order condition Mills(z) = 1/sigma, so z* -> 0
+# as sigma grows and turns POSITIVE above sigma ~= 0.8 - i.e. a very vague
+# posterior would justify charging above our own best guess, purely on the
+# strength of the lognormal right tail. That is a modelling artifact, not
+# knowledge, so we clamp at z = 0. It binds only in the high-ignorance regime
+# and costs almost nothing when sigma is moderate.
+CHARGE_GRID_HI_Z = 0.0
+CHARGE_GRID_N = 481
+
+# Safety rails while the price book is still cold.
+BLIND_CHARGE_EUR = 150.0      # flat a used by the T+2s blind submission
+BLIND_ACCEPT_EUR = 50.0      # flat b used by the T+2s blind submission
+MIN_SIGMA_LOG = 0.05         # never let a category collapse to certainty
+MAX_SIGMA_LOG = 1.20         # cap on ignorance
+PRIOR_SIGMA_LOG_UNKNOWN = 0.90   # sigma for category "unknown"
+
+# Blind values tuned on the observed bracket distribution: a flat 150 was
+# provably fair on 19 of 61 historical line items, and the guaranteed-income
+# curve is nearly flat from 125 to 300.
+
+# Probability mass we put on "this item is not covered at all" (t = 0) when the
+# policy analysis is uncertain. A covered-item posterior is mixed with a spike at 0.
+UNCOVERED_PRIOR = 0.15
+
+# Never let coverage doubt drive the charge to zero. There is no penalty for
+# overcharging as issuer, so an item we believe is uncovered is free
+# optionality: if we are wrong we collect, if we are right we get 0 either way.
+# Game 8 lost ~12k of income on one line item priced at EUR 1 whose true t was
+# at least 765.
+MIN_P_COVERED = 0.12

@@ -1,0 +1,333 @@
+"""The round daemon.
+
+One game every ~758s, each with a hard 60s submit window. The API is explicitly
+last-write-wins, so we submit a ladder of progressively better answers and let
+each overwrite the previous:
+
+    T+~2s   blind    decrypt, count line items, submit a flat fallback
+    T+~20s  fast     cheap model valuation
+    T+~45s  refined  big model valuation
+    T+55s   watchdog freeze and stop, whatever is still in flight
+
+The blind stage is the important one for robustness: it costs one API call and
+guarantees we are never sitting at the do-nothing baseline (which measured
+-4,472 per game on the live leaderboard) just because OpenAI was slow.
+
+Run:  python -m c2f.runner            # live loop
+      python -m c2f.runner --once N   # replay a single game, no submission
+"""
+from __future__ import annotations
+
+import argparse
+import atexit
+import os
+import subprocess
+import concurrent.futures as cf
+import datetime as dt
+import sys
+import time
+import traceback
+
+from c2f import api, cases, config, decide, neighbors, oracle, store, valuate
+from c2f.models import Decision
+
+
+def log(msg: str) -> None:
+    ts = dt.datetime.now(dt.timezone.utc).strftime("%H:%M:%S")
+    print(f"[{ts}] {msg}", flush=True)
+
+
+def _now() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+# ------------------------------------------------------------------ stages
+def blind_decisions(indices: list[int]) -> list[Decision]:
+    """Flat fallback, tuned on the historical bracket distribution.
+
+    A flat 150 was fair on 19 of 61 observed line items; the guaranteed-income
+    curve is nearly flat between 125 and 300, so this is a robust choice that
+    does not depend on knowing anything about the case.
+    """
+    return [
+        Decision(
+            index=i,
+            charge_price=config.BLIND_CHARGE_EUR,
+            acceptance_limit=config.BLIND_ACCEPT_EUR,
+            stage="blind",
+            rationale="flat fallback",
+        )
+        for i in indices
+    ]
+
+
+def decisions_from_estimates(
+    estimates: dict[int, dict],
+    invoice,
+    n_opponents: int,
+    stage: str,
+    calib_bias: float = 0.0,
+    calib_spread: float = 1.0,
+    nb_index=None,
+) -> list[Decision]:
+    out = []
+    for it in invoice.items:
+        post = valuate.to_posterior(
+            it.index,
+            estimates.get(it.index),
+            qty=it.qty,
+            calib_bias=calib_bias,
+            calib_spread=calib_spread,
+        )
+        if nb_index:
+            prior = neighbors.lookup(nb_index, it.description, it.qty)
+            post = neighbors.blend(post, prior)
+        out.append(decide.decide(post, n_opponents=n_opponents, stage=stage))
+    return out
+
+
+# ------------------------------------------------------------- one round
+def play(game_id: int, start_time: dt.datetime, dry_run: bool = False) -> None:
+    # In a replay the real start_time is long past, so measure the budget from
+    # now instead - otherwise the watchdog fires before the first model call.
+    t_zero = _now() if dry_run else start_time
+    deadline = t_zero + dt.timedelta(seconds=config.T_WATCHDOG)
+    conn = store.connect()
+    best: list[Decision] = []
+
+    def elapsed() -> float:
+        return (_now() - t_zero).total_seconds()
+
+    def send(decisions: list[Decision], stage: str) -> None:
+        nonlocal best
+        if not decisions:
+            return
+        best = decisions
+        if dry_run:
+            log(f"  [dry-run] would submit {len(decisions)} items ({stage})")
+            return
+        try:
+            api.submit(game_id, decisions)
+            store.record_submission(conn, game_id, decisions)
+            log(f"  submitted {len(decisions)} items ({stage}) at T+{elapsed():.1f}s")
+        except Exception as e:
+            log(f"  !! submit failed ({stage}): {e}")
+
+    # ---- decrypt -----------------------------------------------------------
+    key = None
+    for attempt in range(12):
+        try:
+            key = api.get_key(game_id, timeout=4.0)
+            break
+        except Exception as e:
+            if attempt == 0:
+                log(f"  key not ready ({e}); retrying")
+            time.sleep(0.4)
+    if key is None:
+        log("  !! never got the decryption key; aborting round")
+        return
+
+    case_dir = cases.decrypt(game_id, key)
+    ri, invoice = cases.load_round(game_id, start_time, case_dir)
+    indices = [it.index for it in invoice.items]
+    log(f"  decrypted at T+{elapsed():.1f}s: {len(indices)} line items, "
+        f"policy {len(ri.policy_text)} chars, photos {len(ri.photo_paths)}")
+    store.upsert_line_items(conn, game_id, invoice.items)
+    store.log_event("round_start", {"game_id": game_id, "n_items": len(indices)})
+
+    if not indices:
+        log("  !! no line items parsed; submitting nothing")
+        return
+
+    # ---- blind -------------------------------------------------------------
+    send(blind_decisions(indices), "blind")
+
+    n_opp = _opponent_count()
+    bias, spread = _calibration(conn)
+    try:
+        nb_index = neighbors.load_index(conn)
+        log(f"  neighbour index: {len(nb_index)} labelled past line items")
+    except Exception as e:
+        nb_index = []
+        log(f"  neighbour index unavailable: {e}")
+
+    # ---- fast + refined in parallel ---------------------------------------
+    with cf.ThreadPoolExecutor(max_workers=2) as ex:
+        fut_fast = ex.submit(
+            valuate.valuate, ri, invoice,
+            config.MODEL_INVOICE, "low", config.OPENAI_TIMEOUT_S,
+        )
+        fut_ref = ex.submit(
+            valuate.valuate, ri, invoice,
+            config.MODEL_POLICY, config.REASONING_EFFORT, config.OPENAI_TIMEOUT_S + 15,
+        )
+
+        # Process whichever finishes first. Never let a hung `fast` call block a
+        # ready `refined` one - that would waste the better answer entirely.
+        stage_of = {fut_fast: "fast", fut_ref: "refined"}
+        rank = {"fast": 1, "refined": 2}
+        sent_rank = 0
+        pending = set(stage_of)
+
+        while pending:
+            remaining = (deadline - _now()).total_seconds()
+            if remaining <= 0:
+                log(f"  watchdog at T+{elapsed():.1f}s; {len(pending)} call(s) abandoned")
+                break
+            done, pending = cf.wait(
+                pending, timeout=max(0.1, remaining), return_when=cf.FIRST_COMPLETED
+            )
+            for fut in done:
+                stage = stage_of[fut]
+                try:
+                    est = fut.result()
+                except Exception as e:
+                    log(f"  {stage} failed: {e}")
+                    continue
+                if rank[stage] <= sent_rank:
+                    continue          # a better stage already landed
+                ds = decisions_from_estimates(est, invoice, n_opp, stage, bias,
+                                              spread, nb_index)
+                send(ds, stage)
+                sent_rank = rank[stage]
+
+    log(f"  round done at T+{elapsed():.1f}s; final stage = "
+        f"{best[0].stage if best else 'none'}")
+    store.log_event("round_end", {
+        "game_id": game_id,
+        "stage": best[0].stage if best else "none",
+        "decisions": [d.model_dump() for d in best],
+    })
+
+
+def _opponent_count() -> int:
+    try:
+        return max(1, len(oracle.standings()) - 1)
+    except Exception:
+        return config.N_OPPONENTS_DEFAULT
+
+
+def _calibration(conn) -> tuple[float, float]:
+    """Global (bias, spread) correction for the model's value estimates."""
+    try:
+        from c2f import calibrate
+        return calibrate.current(conn)
+    except Exception:
+        return 0.0, 1.0
+
+
+# ------------------------------------------------------------------- loop
+def _acquire_lock() -> bool:
+    """Refuse to start if another runner is already live.
+
+    Two runners race on the same game and last-write-wins means the loser's
+    older, worse stage can silently overwrite the winner's refined answer. This
+    happened during development and is invisible in the logs, so guard it.
+    """
+    lock = config.STATE_DIR / "runner.lock"
+    if lock.exists():
+        try:
+            pid = int(lock.read_text().strip())
+        except (ValueError, OSError):
+            pid = -1
+        if pid > 0 and _pid_alive(pid):
+            log(f"!! another runner is already running (pid {pid}); refusing to start")
+            return False
+        log(f"clearing stale lock (pid {pid} not alive)")
+    lock.write_text(str(os.getpid()))
+    atexit.register(lambda: lock.unlink(missing_ok=True))
+    return True
+
+
+def _pid_alive(pid: int) -> bool:
+    if os.name == "nt":
+        out = subprocess.run(
+            ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
+            capture_output=True, text=True,
+        ).stdout
+        return str(pid) in out
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def main_loop(dry_run: bool = False) -> None:
+    log(f"runner starting (dry_run={dry_run})")
+    if not config.TEAM_API_KEY:
+        log("!! TEAM_API_KEY missing - cannot submit")
+        return
+    if not _acquire_lock():
+        return
+    played: set[int] = set()
+
+    while True:
+        try:
+            game = api.next_game()
+        except Exception as e:
+            log(f"schedule fetch failed: {e}")
+            time.sleep(config.SCHEDULE_POLL_S)
+            continue
+
+        if game is None:
+            log("no upcoming games; tournament over")
+            return
+
+        gid = game["id"]
+        start = api._parse(game["start_time"])
+        wait = (start - _now()).total_seconds()
+
+        if gid in played:
+            time.sleep(min(config.SCHEDULE_POLL_S, max(1.0, wait)))
+            continue
+
+        if wait > config.PRE_ARM_S:
+            log(f"next game {gid} in {wait:.0f}s")
+            time.sleep(min(config.SCHEDULE_POLL_S, wait - config.PRE_ARM_S))
+            continue
+
+        # Armed. Sleep to the start instant, then play.
+        if wait > 0:
+            time.sleep(max(0.0, wait - config.CLOCK_SKEW_GUARD_S))
+        log(f"=== GAME {gid} starting")
+        played.add(gid)
+        try:
+            play(gid, start, dry_run=dry_run)
+        except Exception:
+            log("!! round crashed:\n" + traceback.format_exc())
+
+        # Harvest the previous game's public results while we wait.
+        try:
+            _harvest(gid - 1)
+        except Exception as e:
+            log(f"harvest failed: {e}")
+
+
+def _harvest(game_id: int) -> None:
+    if game_id < 1:
+        return
+    conn = store.connect()
+    brs = oracle.brackets_for_game(game_id)
+    if not brs:
+        return
+    store.upsert_brackets(conn, brs)
+    store.upsert_opponent_bounds(conn, oracle.opponent_bounds(game_id))
+    two = sum(1 for b in brs if b.is_two_sided)
+    log(f"  harvested game {game_id}: {len(brs)} brackets ({two} two-sided)")
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--once", type=int, help="replay one game id without submitting")
+    args = ap.parse_args()
+
+    if args.once is not None:
+        gid = args.once
+        g = next((x for x in api.list_games() if x["id"] == gid), None)
+        if g is None:
+            sys.exit(f"no such game {gid}")
+        play(gid, api._parse(g["start_time"]), dry_run=True)
+    else:
+        main_loop(dry_run=args.dry_run)

@@ -1,0 +1,55 @@
+# ============================================================================
+# CLAIM DATA - MUST NEVER BE COMMITTED
+# Organiser rule (2026-08-22): "Since your repos will be public we kindly ask
+# you not to check in any of our claim data (invoice PDF, policies). If you
+# check in any claim data, there will be penalties on your ranking."
+# ============================================================================
+
+# The encrypted case archives themselves and anything decrypted out of them.
+cases/
+!cases/.gitkeep
+
+# Decrypted / extracted artefacts wherever they land.
+*.pdf
+*.jpg
+*.jpeg
+*.png
+policy*.txt
+policies*.txt
+description*.txt
+invoice*.txt
+invoices*
+case_*/
+
+# Working state: the SQLite DB and JSONL round logs hold extracted line-item
+# descriptions and policy text, i.e. claim data. Never commit.
+state/
+logs/
+
+# ============================================================================
+# SECRETS
+# ============================================================================
+.env
+.env.*
+!.env.example
+OpenAiApiKeyMakeIntoEnviromentVariableSoICanDeleteIt.txt
+*api*key*.txt
+*API*KEY*.txt
+
+# ============================================================================
+# PYTHON
+# ============================================================================
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+.pixi/
+
+# ============================================================================
+# ALLOWED: challenge materials the organisers published to all teams
+# (handout, API docs, starter script) are not claim data. Our own source is
+# fine too. If in doubt, run: python -m c2f.guard
+# ============================================================================
