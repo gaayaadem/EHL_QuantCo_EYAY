@@ -13,7 +13,7 @@ BASE_URL = "https://c2f.public.quantco.cloud/"
 TEAM_API_KEY = (
     os.environ.get("TEAM_API_KEY")
     or input(
-        '20d0da02-4cf7-4485-82dc-32392bf891a7'
+        'Supply your team API key here, or set the environment variable "TEAM_API_KEY": '
     ).strip()
 )
 
