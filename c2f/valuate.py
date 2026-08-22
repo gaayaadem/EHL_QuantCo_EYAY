@@ -187,6 +187,57 @@ def valuate(
     return merged
 
 
+def merge(*estimates: dict[int, dict]) -> dict[int, dict]:
+    """Ensemble several models' valuations of the same invoice.
+
+    Head-to-head on games 7-11 the cheap and expensive models scored within 3%
+    of each other, each winning some rounds - so neither should simply overwrite
+    the other. Averaging in log space is the standard win, and more importantly
+    their DISAGREEMENT is real evidence of uncertainty that neither model's own
+    stated band captures. We widen sigma to at least the spread between them,
+    which feeds straight into how conservatively decide.py charges.
+    """
+    present = [e for e in estimates if e]
+    if not present:
+        return {}
+    if len(present) == 1:
+        return present[0]
+
+    out: dict[int, dict] = {}
+    for idx in set().union(*(set(e) for e in present)):
+        votes = [e[idx] for e in present if idx in e]
+        if not votes:
+            continue
+        if len(votes) == 1:
+            out[idx] = votes[0]
+            continue
+        vals = [max(float(v.get("t_if_covered") or v.get("t_point") or 0.0), 1e-9)
+                for v in votes]
+        logs = [math.log(x) for x in vals]
+        mu = sum(logs) / len(logs)
+        # Half-spread between models, in log space.
+        disagree = (max(logs) - min(logs)) / 2.0
+
+        base = votes[0]
+        lo = [max(float(v.get("t_low") or 0.0), 1e-9) for v in votes]
+        hi = [max(float(v.get("t_high") or 0.0), 1e-9) for v in votes]
+        band = (math.log(sum(hi) / len(hi)) - math.log(sum(lo) / len(lo))) / 2
+        widened = max(band, disagree * 2.0)
+
+        out[idx] = {
+            **base,
+            "t_if_covered": math.exp(mu),
+            "t_point": math.exp(mu),
+            "t_low": math.exp(mu - widened),
+            "t_high": math.exp(mu + widened),
+            "covered_prob": sum(
+                min(max(float(v.get("covered_prob", 1.0)), 0.0), 1.0) for v in votes
+            ) / len(votes),
+            "reason": f"ensemble of {len(votes)} (log-spread {disagree * 2:.2f})",
+        }
+    return out
+
+
 # ------------------------------------------------------------- to posterior
 def to_posterior(
     index: int,

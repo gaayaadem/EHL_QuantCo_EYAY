@@ -162,11 +162,11 @@ def play(game_id: int, start_time: dt.datetime, dry_run: bool = False) -> None:
             config.MODEL_POLICY, config.REASONING_EFFORT, config.OPENAI_TIMEOUT_S + 15,
         )
 
-        # Process whichever finishes first. Never let a hung `fast` call block a
-        # ready `refined` one - that would waste the better answer entirely.
+        # Submit as soon as either model lands, then upgrade to the ensemble of
+        # both. Neither model dominates the other head-to-head, so the second
+        # result must not simply overwrite the first - it joins it.
         stage_of = {fut_fast: "fast", fut_ref: "refined"}
-        rank = {"fast": 1, "refined": 2}
-        sent_rank = 0
+        got: dict[str, dict] = {}
         pending = set(stage_of)
 
         while pending:
@@ -180,16 +180,20 @@ def play(game_id: int, start_time: dt.datetime, dry_run: bool = False) -> None:
             for fut in done:
                 stage = stage_of[fut]
                 try:
-                    est = fut.result()
+                    got[stage] = fut.result()
                 except Exception as e:
                     log(f"  {stage} failed: {e}")
                     continue
-                if rank[stage] <= sent_rank:
-                    continue          # a better stage already landed
-                ds = decisions_from_estimates(est, invoice, n_opp, stage, bias,
-                                              spread, nb_index)
-                send(ds, stage)
-                sent_rank = rank[stage]
+
+            if not got:
+                continue
+            if len(got) > 1:
+                est, label = valuate.merge(*got.values()), "ensemble"
+            else:
+                est, label = next(iter(got.values())), next(iter(got))
+            ds = decisions_from_estimates(est, invoice, n_opp, label, bias,
+                                          spread, nb_index)
+            send(ds, label)
 
     log(f"  round done at T+{elapsed():.1f}s; final stage = "
         f"{best[0].stage if best else 'none'}")

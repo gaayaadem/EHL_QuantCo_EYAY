@@ -113,3 +113,39 @@ section last. Reconcile against the official handout / organiser answers.
   have brackets joined to line-item text, and repeated descriptions ("Vehicle
   costs" appeared 4x in one case with consistent brackets) suggest nearest
   neighbour on past descriptions would beat the category enum.
+
+## Measured during the live tournament
+
+- **`gpt-5.4-mini` is not worse than `gpt-5.4` at this task.** Head-to-head on
+  games 7, 9, 10, 11 (expected income against recovered brackets): mini 140,888
+  vs full 136,771, mini ahead in 3 of 4 rounds. Within noise, but mini is ~5x
+  faster (12.8s vs 70s on a 39-item case), which buys watchdog margin.
+- Consequently the two models are **ensembled** rather than one overwriting the
+  other: geometric mean in log space, and `sigma` widened to at least their
+  disagreement. Model disagreement is real evidence of uncertainty that neither
+  model's own stated band captures.
+- **`p_covered` is well calibrated.** Game 10: all four items the model put at
+  `p_cov=0.12` had true `t` under 72; both items at `p_cov>0.9` were covered
+  (`t >= 7225` and `t >= 404`). So `b = 0` on doubtful items is correct, not a bug.
+- **We undercharge badly on high-confidence, high-value items.** Game 10 item 3:
+  we charged 4,034 against a true `t >= 7,225`, forfeiting ~51k of income. The
+  blanket `-0.30` shift costs most exactly where the stakes are highest. Left to
+  the ERM calibration to correct once it has enough paired rows rather than
+  hand-tuned on 6 observations.
+- The neighbour prior currently shows **no measured end-to-end gain** (-0.0% on
+  games 7-9) despite 53% leave-one-game-out bracket accuracy. Kept because it
+  fires on only 36 of 122 items today and the labelled set grows ~15/round, but
+  it is not yet earning its place - recheck around game 30.
+- **Like-for-like we are level with the leader.** Over games 7-9, the only ones
+  we played: net 40,322 (us) vs 40,750 (error404 ai), 38,174 (AsianSuperNerds).
+  Our league position reflects the 6 rounds we missed before going live, not
+  per-round performance.
+
+## Reliability
+
+- `supervise.py` restarts the runner on any exit, with backoff, and clears the
+  stale PID lock left by a hard kill. Verified by killing the runner mid-flight.
+- Invoice parsing has a layout-independent fallback: if the column geometry ever
+  stops matching, a loose "line starts with an integer" scan still yields line
+  items. Returning zero items forfeits the entire round, so this failure mode is
+  worth the extra code.

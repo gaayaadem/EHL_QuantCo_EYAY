@@ -147,7 +147,7 @@ class Decision(BaseModel):
     t_hat: float = 0.0
     sigma_log: float = 0.0
     p_covered: float = 1.0
-    stage: Literal["blind", "fast", "refined", "manual"] = "blind"
+    stage: Literal["blind", "fast", "refined", "ensemble", "manual"] = "blind"
     rationale: str = ""
 
     def to_api(self) -> dict:
