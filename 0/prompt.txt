@@ -1,0 +1,5 @@
+also this was sent 
+Important: Please don't check in any of the Claim Data (invoice pdf etc.) into your repositories
+
+@everyone Since your repos will be public we kindly ask you not to check in any of our claim data (invoice PDF, policies).
+If you check in any claim data, there will be penalties on your ranking in the challenge!
