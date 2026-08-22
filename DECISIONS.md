@@ -192,3 +192,101 @@ constraint; the asymmetric loss is.
   for rate-limit resilience, not for model upgrades.
 - `guard.py` now skips itself when scanning for secrets - it necessarily
   contains the detection regexes, which produced a permanent false positive.
+
+## Game-20 regression analysis (why we slipped to rank 2)
+
+Diagnosis: **our own fault, not the opponents playing better.** Over games 17-20
+we netted +41,838, the best of any team (OPUSMOPUS +32,495). Game 20 alone we
+made +6,276 vs their +13,252 - a ~7k swing that flipped a narrow lead - and a
+single line item explains essentially all of it.
+
+**Game 20 item 2, "Installation"** (of a replacement living-room AC unit):
+
+- true `t` in [432, 510) - definitely covered, worth ~470
+- we charged **42.5** and set **b = 0**
+- result: net **-3,252** on that item; ~6.2k of forfeited income plus eight
+  wrongly-rejected fair claims paying the 1.5x penalty
+
+Root cause was the neighbour prior, in two compounding ways:
+
+1. **Jaccard similarity is asymmetric against specificity.** The query
+   "Installation" scored 1.00 against two generic near-zero precedents but only
+   0.33 against `"Installation - living-room unit"` (`t` in [468,522)) - the
+   *same item type* from game 7 - which fell below `MIN_SIM` and was discarded.
+   The more informative precedent was excluded for being more specific.
+2. **The prior was allowed to override `p_covered`.** It returned
+   `p_covered = 0.00` at strength 0.75, dragging the model's judgement to
+   `0.25 x model + 0.75 x 0` = the 0.24 we actually submitted. Low `p_covered`
+   then forces `b = 0` via the 33rd-percentile rule, so one bad coverage call
+   damages both sides of the ledger at once.
+
+### Resolution: neighbour prior DISABLED (`USE_NEIGHBOUR_PRIOR = False`)
+
+Fixed both flaws first (containment-based similarity; coverage left to the
+model), then measured honestly:
+
+| check | result |
+| --- | --- |
+| coverage override, all games | 17 hurt vs 20 helped - a coin flip |
+| value accuracy (leave-one-game-out) | log-MAE 0.79-0.82 at every threshold |
+| model's own value accuracy | **0.755** - better than the prior |
+| end-to-end expected income, games 14-16 | **-6.6%** |
+
+It never earned its place (-0.0% when introduced) and is now measurably harmful,
+so it is off. Code kept behind the flag: with several hundred more labelled items
+the matching may sharpen enough to pay. Re-validate with `state/nbdecide.py`.
+
+The similarity and coverage fixes were kept regardless, so the component is
+sound if it is ever re-enabled.
+
+## Post-game-22 review: did disabling the neighbour prior work?
+
+**Verdict: the disable still stands, but games 21-22 neither confirm nor refute
+it — they are too small to be evidence.** Both were degenerate rounds (1-2 line
+items, total field income ~3k and ~10k vs 30-60k for a normal game). We are back
+to rank 1 (94,829 vs OPUSMOPUS 79,889), but roughly half that swing was
+OPUSMOPUS losing 9,578 in game 22 by accepting too much fraud, not us gaining.
+
+The justification for disabling remains the broader measurement on games 14-16
+(-6.6% expected income, log-MAE 0.79-0.82 vs the model's 0.755 at every
+threshold, coverage override a 17-vs-20 coin flip). Revisit when several normal
+-sized rounds have accumulated.
+
+### Uncomfortable finding: on game 22 an ACCURATE valuation would have LOST money
+
+Game 22 was a single item, "Kitchen air conditioning unit - replacement", true
+`t` < 246. We valued it at 2,366 and charged 2,688 - badly wrong - yet earned
+**10,000**: the charge was capped at `c = 2000` and five teams accepted it.
+
+Had the neighbour prior been enabled it would have valued the item at ~171,
+which is essentially correct. Charging ~171 could have earned at most
+17 x 171 = 2,907 even if every single opponent accepted - roughly a third of
+what being wrong actually paid.
+
+The mechanism: when `t ~= 0` the fair branch pays nothing regardless, so ALL
+income comes from `min(a, c)` collected from opponents who accept fraud. With a
+generous cap the optimal charge on an uncovered item is HIGH, not accurate. We
+have been collecting this channel by accident (`accept_curve=None` in
+`decide.optimal_charge` means we never price into it deliberately).
+
+**Open opportunity:** wire `oracle.acceptance_curve` into the charge decision so
+this is captured on purpose. Sloppy acceptors are persistent and measurable
+(Oasis 38%, Bin busy 37%, TakeTheMoneyAndRun 31%).
+
+### Exploitable pattern discovered: room determines coverage for AC units
+
+| item | true t |
+| --- | --- |
+| g7 AC unit - living room | [1233, 1756) covered |
+| g7 AC unit - kitchen | [0, 81) NOT |
+| g7 Installation - living-room unit | [468, 522) covered |
+| g7 Installation - kitchen unit | [0, 124) NOT |
+| g20 AC unit - living room | [2345, inf) covered |
+| g22 AC unit - kitchen | [0, 246) NOT |
+
+Kitchen units are consistently excluded, living-room units consistently covered,
+across three separate games. Game 20's description even hints at it ("sits well
+clear of the kitchen"). Note the policy's 7.1.5 text says an item does *not* fall
+outside cover "because of the room it serves" - so the driver is something else
+(likely appliance-vs-fixed-building-services), and the model reads the clause and
+concludes "covered". The empirical pattern beats the literal reading.

@@ -106,6 +106,17 @@ PRIOR_SIGMA_LOG_UNKNOWN = 0.90   # sigma for category "unknown"
 # provably fair on 19 of 61 historical line items, and the guaranteed-income
 # curve is nearly flat from 125 to 300.
 
+# --- neighbour prior -------------------------------------------------------
+# DISABLED after measurement. The similarity prior built from past line items
+# never earned its place: -0.0% end-to-end when introduced, log-MAE 0.79-0.82
+# vs the model's own 0.755 at every similarity threshold, and finally -6.6%
+# expected income on games 14-16. Its coverage override also caused the single
+# worst item of game 20 (charged 42 where t >= 432, and b = 0 wrongly rejecting
+# eight fair claims, ~7.5k lost).
+# Kept behind a flag, not deleted: with several hundred more labelled items the
+# matching may sharpen enough to pay. Re-validate with state/nbdecide.py.
+USE_NEIGHBOUR_PRIOR = False
+
 # Probability mass we put on "this item is not covered at all" (t = 0) when the
 # policy analysis is uncertain. A covered-item posterior is mixed with a spike at 0.
 UNCOVERED_PRIOR = 0.15

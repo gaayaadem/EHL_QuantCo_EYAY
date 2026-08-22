@@ -79,7 +79,7 @@ def decisions_from_estimates(
             calib_bias=calib_bias,
             calib_spread=calib_spread,
         )
-        if nb_index:
+        if nb_index and config.USE_NEIGHBOUR_PRIOR:
             prior = neighbors.lookup(nb_index, it.description, it.qty)
             post = neighbors.blend(post, prior)
         out.append(decide.decide(post, n_opponents=n_opponents, stage=stage,
@@ -145,12 +145,13 @@ def play(game_id: int, start_time: dt.datetime, dry_run: bool = False) -> None:
 
     n_opp = _opponent_count()
     bias, spread = _calibration(conn)
-    try:
-        nb_index = neighbors.load_index(conn)
-        log(f"  neighbour index: {len(nb_index)} labelled past line items")
-    except Exception as e:
-        nb_index = []
-        log(f"  neighbour index unavailable: {e}")
+    nb_index = []
+    if config.USE_NEIGHBOUR_PRIOR:
+        try:
+            nb_index = neighbors.load_index(conn)
+            log(f"  neighbour index: {len(nb_index)} labelled past line items")
+        except Exception as e:
+            log(f"  neighbour index unavailable: {e}")
 
     # ---- fast + refined in parallel ---------------------------------------
     with cf.ThreadPoolExecutor(max_workers=2) as ex:

@@ -45,12 +45,27 @@ def tokens(text: str) -> frozenset[str]:
 
 
 def similarity(a: frozenset[str], b: frozenset[str]) -> float:
+    """Overlap-weighted similarity, deliberately not plain Jaccard.
+
+    Jaccard divides by the union, so a short generic query can only match other
+    short generic entries: "Installation" scored 1.00 against a bare
+    "Installation" but only 0.33 against "Installation - living-room unit" -
+    below the threshold - so the specific, informative precedent was discarded
+    while two uninformative generic ones dominated. That is backwards: the
+    longer entry is *more* relevant, not less.
+
+    We use the containment coefficient (intersection over the smaller set) with
+    a mild penalty for unmatched extra tokens, so extra specificity costs a
+    little but does not disqualify.
+    """
     if not a or not b:
         return 0.0
     inter = len(a & b)
     if not inter:
         return 0.0
-    return inter / len(a | b)          # Jaccard
+    containment = inter / min(len(a), len(b))
+    extra = len(a | b) - inter
+    return containment / (1.0 + 0.15 * extra)
 
 
 @dataclass
@@ -135,11 +150,23 @@ def lookup(index, description: str, qty: float) -> Prior | None:
 
 
 def blend(post, prior: Prior | None):
-    """Precision-weighted blend of the model posterior with the neighbour prior.
+    """Precision-weighted blend of the neighbour prior into the VALUE only.
 
-    Returns a new Posterior. The neighbour evidence is observational - it is what
-    other teams actually got paid - so it is allowed to move the estimate
-    substantially when the match is strong and consistent.
+    Neighbours inform what a piece of work is worth - that generalises across
+    cases, because a square metre of laminate costs what it costs. They must NOT
+    decide COVERAGE, which depends on this case's policy and damage description.
+    The index sees only a line of invoice text; the model sees the policy.
+
+    Measured over all completed games, letting neighbours move `p_covered` was a
+    coin flip - 17 genuinely covered items wrongly suppressed vs 20 uncovered
+    ones correctly suppressed - so it bought nothing on average while adding
+    severe tail risk. In game 20 the bare description "Installation" matched two
+    generic near-zero precedents, produced prior p_covered = 0.00 at strength
+    0.75, and dragged the model's judgement down to 0.24 on an item whose true
+    t was >= 432. That single item cost ~7.5k: we charged 42 instead of ~432 AND
+    set b = 0, wrongly rejecting eight fair claims. Meanwhile the genuinely
+    relevant precedent ("Installation - living-room unit", t in [468,522)) was
+    excluded because Jaccard punishes the extra tokens.
     """
     if prior is None:
         return post
@@ -156,8 +183,5 @@ def blend(post, prior: Prior | None):
         "mu_log": mu,
         "sigma_log": min(max(1.0 / math.sqrt(tau), config.MIN_SIGMA_LOG),
                          config.MAX_SIGMA_LOG),
-        "p_covered": max(
-            config.MIN_P_COVERED,
-            (1 - w) * post.p_covered + w * prior.p_covered,
-        ),
+        # p_covered deliberately left to the model - see docstring.
     })
