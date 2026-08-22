@@ -40,8 +40,20 @@ DEFAULT_BIAS = -0.30
 DEFAULT_SPREAD = 1.30
 
 MIN_PAIRS_FOR_ERM = 25
-BIAS_CAP = 0.15    # never trust the fit to charge >1.16x the model estimate
+BIAS_CAP = 0.25    # never trust the fit to charge >1.28x the model estimate
 BIAS_FLOOR = -0.45
+
+#: Hard cap on the sigma multiplier. THIS MATTERS MORE THAN IT LOOKS.
+#: _income() below scores the CHARGE side only. A wide sigma is nearly free for
+#: `a` (which is clamped at the conditional median anyway) but it pushes `b`
+#: down hard, because b is the 33rd percentile and b = median*exp(-0.43*sigma).
+#: With no cap the fit drifted to spread 2.24, which put our acceptance limit at
+#: 0.37x the proven floor while the field charges ~0.65x - so we wrongly
+#: rejected almost every fair claim and paid the 1.5x penalty on each. In game
+#: 34 that made our cost (44,800) EXCEED our income (37,736).
+#: Measured over 233 items: capping spread at 1.2 moves b from 0.37 to 0.67 of
+#: the floor and RAISES charge income 6.6%, for +3pp fraud rate.
+SPREAD_CAP = 1.25
 ONE_SIDED_MULT = 1.35     # for [lo, inf): grounded in the observed two-sided
 #: hi/lo median (1.34). At 1.6 the ERM objective chased phantom one-sided upside
 #: and recommended charging ABOVE the proven-fair floor (a/t_floor ~ 1.28). 1.35
@@ -54,7 +66,10 @@ ONE_SIDED_MULT = 1.35     # for [lo, inf): grounded in the observed two-sided
 #: is real, and overcharging carries no penalty, so let ERM reach for it.
 _BIAS_DELTA_GRID = [-0.4, -0.3, -0.2, -0.15, -0.1, -0.05, 0.0,
                     0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6]
-_SPREAD_DELTA_GRID = [0.8, 0.9, 1.0, 1.1, 1.25, 1.4]
+#: Must reach far enough DOWN that SPREAD_CAP is inside the searched region.
+#: With applied_spread ~2.1 a floor of 0.8 could only reach 1.69, so the fit
+#: optimised bias for a spread the clamp then took away.
+_SPREAD_DELTA_GRID = [0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.25, 1.4]
 
 
 def pairs(conn: sqlite3.Connection) -> list[tuple[float, float, float, float | None]]:
@@ -143,14 +158,18 @@ def current(conn: sqlite3.Connection) -> tuple[float, float]:
     if len(rows) < MIN_PAIRS_FOR_ERM:
         return DEFAULT_BIAS, DEFAULT_SPREAD
 
+    ab_probe, asp_probe = applied(conn)
     # These grids are INCREMENTS on the calibration already baked into `rows`.
     best_d = (0.0, 1.0)
     best_val = -1.0
     for d_bias in _BIAS_DELTA_GRID:
         for d_spread in _SPREAD_DELTA_GRID:
-            val = _income(rows, d_bias, d_spread)
+            # Clamp inside the loop: the fit must see the spread that will
+            # actually be applied, otherwise bias is tuned against a fiction.
+            eff = min(max(asp_probe * d_spread, 1.0), SPREAD_CAP) / max(asp_probe, 1e-6)
+            val = _income(rows, d_bias, eff)
             if val > best_val:
-                best_val, best_d = val, (d_bias, d_spread)
+                best_val, best_d = val, (d_bias, eff)
 
     base_bias, base_spread = applied(conn)
     absolute = (base_bias + best_d[0], base_spread * best_d[1])
@@ -164,7 +183,8 @@ def current(conn: sqlite3.Connection) -> tuple[float, float]:
     # model's own estimate. +0.15 (=exp 1.16x) is the most aggression we trust
     # from a few dozen brackets; below, we allow full conservatism.
     bias = max(BIAS_FLOOR, min(BIAS_CAP, bias))
-    return round(bias, 3), round(max(spread, 1.0), 3)
+    spread = min(max(spread, 1.0), SPREAD_CAP)
+    return round(bias, 3), round(spread, 3)
 
 
 def report(conn: sqlite3.Connection) -> str:

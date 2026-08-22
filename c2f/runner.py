@@ -234,13 +234,40 @@ def _opponent_count() -> int:
         return config.N_OPPONENTS_DEFAULT
 
 
-def _calibration(conn) -> tuple[float, float]:
-    """Global (bias, spread) correction for the model's value estimates."""
+#: Calibration is expensive (a grid search over every labelled row) and it only
+#: changes when new brackets are harvested, i.e. once per round. Computing it
+#: inside the 60s submission window cost ~31s in game 36 and nearly tripped the
+#: watchdog. It is now refreshed between rounds and merely read during one.
+_CALIB_CACHE: tuple[float, float] | None = None
+
+
+def refresh_calibration(conn) -> tuple[float, float]:
+    """Recompute the calibration. Call BETWEEN rounds, never inside one."""
+    global _CALIB_CACHE
     try:
         from c2f import calibrate
-        return calibrate.current(conn)
+        t0 = time.time()
+        _CALIB_CACHE = calibrate.current(conn)
+        log(f"  calibration refreshed in {time.time() - t0:.1f}s -> "
+            f"bias={_CALIB_CACHE[0]:+.3f} spread={_CALIB_CACHE[1]:.2f}")
+    except Exception as e:
+        log(f"  calibration refresh failed: {e}")
+    return _CALIB_CACHE or (calibrate_default())
+
+
+def calibrate_default() -> tuple[float, float]:
+    try:
+        from c2f import calibrate
+        return calibrate.DEFAULT_BIAS, calibrate.DEFAULT_SPREAD
     except Exception:
         return 0.0, 1.0
+
+
+def _calibration(conn) -> tuple[float, float]:
+    """Read the cached calibration. Never computes inside the hot path."""
+    if _CALIB_CACHE is not None:
+        return _CALIB_CACHE
+    return calibrate_default()
 
 
 # ------------------------------------------------------------------- loop
@@ -287,6 +314,10 @@ def main_loop(dry_run: bool = False) -> None:
         return
     if not _acquire_lock():
         return
+    try:
+        refresh_calibration(store.connect())
+    except Exception as e:
+        log(f"initial calibration failed: {e}")
     played: set[int] = set()
 
     while True:
@@ -329,6 +360,13 @@ def main_loop(dry_run: bool = False) -> None:
             _harvest(gid - 1)
         except Exception as e:
             log(f"harvest failed: {e}")
+
+        # Refresh the calibration now, while we have ~12 idle minutes, so the
+        # next round only has to read it.
+        try:
+            refresh_calibration(store.connect())
+        except Exception as e:
+            log(f"calibration refresh failed: {e}")
 
 
 def _harvest(game_id: int) -> None:
