@@ -1,0 +1,107 @@
+You are building a competition system for a hackathon game called "Claim to Fame". Read this whole brief, then follow
+   the BUILD ORDER at the bottom. Do not build ahead of the order. Ask me questions whenever a rule or interface detail
+   is unknown rather than assuming — unknowns are marked TBD.
+
+  ## THE GAME
+  - We play an insurance pricing game against other teams, in rounds (~every 10 minutes).
+  - Each round, a CASE is released as a downloadable ZIP file. Contents (expected): a damage description (text), a
+  policy file (policy.txt), an invoice (PDF), and optionally a photo of the damage.
+  - There is a hidden fair value `t` for each case, set by the organizers.
+  - Within ~60 seconds of a case release we must submit two numbers:
+    - `a` (charge price): what we charge opposing teams. We want the highest `a` that stays ≤ t.
+    - `b` (acceptance limit): the max we accept/pay when receiving charges. If we decline a charge and an expert rules
+  it fair (our b was below an expert-accepted price), we pay the amount PLUS a penalty. So b must be ≥ t with a safety
+  margin, but every euro above t overpays fraud.
+  - Both numbers are estimates of t under asymmetric loss. Our edge = smallest uncertainty about t, improving every
+  round.
+  - Exact penalty sizes, matchup structure, outcome reveal format: TBD (handout coming). All such values must be named
+  constants in config.py, nothing hardcoded.
+
+  ## KNOWN ENVIRONMENT
+  - Cases: ZIP files downloaded from the game website (exact URL/auth flow TBD — I will provide; may be manual download
+   at first).
+  - Leaderboard: a website (URL TBD, I'll provide). Scraping it for outcomes/transactions is a later nice-to-have.
+  - Submission: mechanism UNKNOWN. Possibly a web form. Build a `GameClient` abstract interface with: `fetch_new_case()
+   -> RoundInput | None`, `submit(a: float, b: float, case_id: str)`. Implement only `MockGameClient` (reads local zips
+   from ./inbox, logs submissions) and `ManualClient` (case = zip I drop into ./inbox manually; submission = print a/b
+  LOUDLY in the dashboard + terminal for me to type into the website by hand). Real client comes later.
+  - LLM: OpenAI API (key in .env as OPENAI_API_KEY). Use a vision-capable model for extraction; model names in
+  config.py. I'll confirm which models the key can access — ask me before finalizing.
+  - Language: cases likely German and/or English. Everything must handle German invoices.
+
+  ## ARCHITECTURE — build exactly these modules
+  - L0 ingest/: watches ./inbox for new zips (also works via manual drop), unzips, normalizes into RoundInput, stamps
+  deadline = detection_time + 60s, triggers pipeline. Sub-second polling.
+  - L1 extract/: OpenAI structured-output calls (temperature 0, strict JSON schema):
+    (1) invoice parser -> line items: {pos, description, category, qty, unit, unit_price, total} plus net/vat/gross;
+    (2) policy parser -> {deductible, coverage_caps per category, exclusions, coverage_pct};
+    (3) photo consistency check (only if photo present) -> {damage_type_visible, plausibility_flags[]}.
+    `category` must come from the fixed enum in categories.py. Unknown items -> category "unknown". Deterministic
+  validators: qty*unit_price==total per line, lines sum to net, net+vat==gross; on mismatch, one retry with the
+  discrepancy quoted back, then flag for human.
+    The LLM NEVER estimates prices or t. It only extracts quantities, categories, and document facts.
+  - L2 valuation/: price book = per-category Gaussian over log unit price, initialized from priors.csv. Case posterior:
+   t_hat = sum(qty_i * mu_ci), sigma^2 = sum(qty_i^2 * sigma_ci^2) (document the log-space approximation you use). Then
+   apply policy transform (deductible, caps, exclusions). Pure functions, no I/O, fully unit-tested.
+  - L3 decide/: a = t_hat - K_CHARGE * sigma; b = t_hat + M_ACCEPT * sigma. K/M in config.py with placeholder values
+  (K=0.5, M=1.5) and a comment that real values derive from handout penalties.
+  - L4 ui/: minimal local web dashboard: countdown timer, extracted line items table, photo, flags, t_hat ± sigma,
+  proposed a and b in HUGE font, editable override fields, and an event log. Auto-"submit" at T-5s via the active
+  GameClient (for ManualClient this means: freeze values + alarm so I type them in).
+  - L5 feedback/: after each round I enter the outcome via a simple form or CLI (accepted/declined/expert
+  result/opponent charges — schema flexible, TBD). Each outcome becomes an interval constraint on t: [lo, hi]. Update:
+  treat interval midpoint as noisy observation of t, compute residual = obs - t_hat, distribute residual across the
+  case's categories proportionally to qty_i^2*sigma_i^2, Kalman-style update of each mu_c, shrink sigma_c. Also
+  maintain per-opponent-team table: implied bounds on their b (interval intersection from accept/decline observations)
+  and an honesty score. All state in SQLite; every round fully logged as JSONL (raw files, extraction JSON, posterior,
+  decision, outcome).
+
+  ## FILES I OWN (create with placeholders, I will fill/correct)
+  - categories.py: fixed enum. Seed it with water-damage trades (flooring removal m2, laminate install m2, skirting lm,
+   drying device day, painting m2, plumber hour, tiling m2, drywall m2) + storm/roof, locks/doors, "unknown".
+  German+English example descriptions per category as comments.
+  - priors.csv: category, unit, mu_eur, sigma_eur. Seed with your best estimates of German trade rates, marked ESTIMATE
+   — I will review every number.
+  - config.py: all constants (penalties TBD, K, M, model names, poll interval, deadline seconds, paths).
+  - SPEC.md: this brief, kept updated. DECISIONS.md: log every assumption you make while building, one line each — I
+  will reconcile against the official handout later.
+
+  ## TEST FIXTURES (create these first)
+  Generate 5 synthetic rounds in ./fixtures: for each, a fake invoice (PDF or image you generate), a policy.txt, a
+  damage description, and a hidden true t derived from a "secret" price book you write down in
+  fixtures/secret_truth.json. Integration test: run all 5 through the full pipeline with MockGameClient, verify (a)
+  extraction matches planted values, (b) after feeding back outcomes, price-book mu moves toward the secret truth and
+  sigma shrinks monotonically, (c) a < t_hat < b always, (d) auto-submit fires before deadline even if an LLM call is
+  artificially delayed 30s.
+
+  ## BUILD ORDER (test each stage before the next)
+  1. Repo skeleton, data models (Pydantic: RoundInput, LineItem, ExtractedInvoice, PolicyConstraints, Posterior,
+  Decision, Outcome), config.py, categories.py, priors.csv, logging.
+  2. L2 valuation forward pass + L5 update math, pure functions + unit tests against synthetic numbers.
+  3. Fixtures generation + L1 extraction against fixture invoices (real OpenAI calls; ask me to confirm model access
+  first).
+  4. L0 watcher + MockGameClient + ManualClient + T-5s deadline worker (test the delayed-LLM case).
+  5. L3 decision rules.
+  6. L4 dashboard.
+  7. Full integration test on the 5 fixtures, then a live dry run where I drop a zip into ./inbox myself.
+
+  Start now with step 1. Keep every module small and boring. When you hit anything marked TBD, ask me instead of
+  inventing the answer.https://c2f.public.quantco.cloud/leaderboard/#overview this is the website where there is the
+  leaderboard and alot of info a challenge already began so have a look around the website and scrape it to get what
+  info we can use from that also i put an openai api key in a textfile in this directory the we will later make it into
+   an enviroment variable for now just use that also dont hesitate to download or use any local model i have in ollama
+  i put the challenge pdf for reference as well this is my ollama models lists ofc this is a side help the main one is
+  openai key because its better and if you need more and these arent good download them or tell me PS
+  C:\Users\GIGABYTE> ollama list
+  NAME                          ID              SIZE      MODIFIED
+  smollm:135m                   b0b2a4617438    91 MB     3 months ago
+  coder-agent2:latest           9aa28c4433d2    18 GB     3 months ago
+  coder-agent:latest            9aa28c4433d2    18 GB     3 months ago
+  qwen3-coder:30b-a3b-q4_K_M    06c1097efce0    18 GB     3 months ago
+  qwen2.5-coder:7b              dae161e27b0e    4.7 GB    3 months ago
+  llama3.1:8b                   46e0c10c039e    4.9 GB    3 months ago
+  qwen3:8b                      500a1f067a9f    5.2 GB    3 months ago
+  glm-ocr:q8_0                  2a5a0f1a9301    1.6 GB    3 months ago
+  nomic-embed-text:v1.5         0a109f422b47    274 MB    3 months ago
+  llava:latest                  8dd30f6b0cb1    4.7 GB    3 months ago
+  PS C:\Users\GIGABYTE>
