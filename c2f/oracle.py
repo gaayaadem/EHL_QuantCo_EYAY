@@ -114,9 +114,25 @@ def recover_charges(rows: list[dict]) -> dict[tuple[int, str], tuple[float, bool
     return out
 
 
-def brackets_for_game(game_id: int, rows: list[dict] | None = None) -> list[TBracket]:
-    """Two-sided bracket lo <= t < hi for every line item of a completed game."""
+def brackets_for_game(
+    game_id: int,
+    rows: list[dict] | None = None,
+    exclude: set[str] | None = None,
+) -> list[TBracket]:
+    """Two-sided bracket lo <= t < hi for every line item of a completed game.
+
+    `exclude` drops those issuers' probes before the bracket is formed. Default
+    None reproduces the production bracket exactly.
+
+    This exists for counterfactual replay. Our own charge is one of the 17 probes
+    that build the bracket, so if we charged `a` and it was fair then `lo >= a`
+    by construction. Scoring a replayed charge against a bracket it helped create
+    puts our action on both sides of the comparison and biases the score upward.
+    Offline evaluation must pass exclude={TEAM_NAME}; live code must not.
+    """
     rows = rows if rows is not None else transactions(game_id)
+    if exclude:
+        rows = [r for r in rows if r["issuer"] not in exclude]
     charges = recover_charges(rows)
     indices = sorted({r["line_item_index"] for r in rows})
 
