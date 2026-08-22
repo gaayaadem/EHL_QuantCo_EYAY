@@ -1,0 +1,1 @@
+in the last game we dropped down can you anlyze the transactions and explain to me possible causes i know that its expected to not win every game but we got first then dropped to second Lets just run quick check and check logs etc to see if anything is either faulty behaved wrong or if the other teams just bested us
