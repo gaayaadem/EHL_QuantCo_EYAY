@@ -162,7 +162,17 @@ def play(game_id: int, start_time: dt.datetime, dry_run: bool = False) -> None:
             from c2f import rulebook as rb
             book = rb.load_rulebook()
             n_rules = len(book.get("induced", [])) + len(book.get("handwritten", []))
-            log(f"  rulebook: {n_rules} rules")
+            if n_rules == 0:
+                # state/ is gitignored, so a freshly cloned machine has no
+                # rulebook and would run with the flag on but no content -
+                # a silent downgrade. Say so loudly instead.
+                book = None
+                log("  !! RULEBOOK EMPTY - state/rulebook.json missing or blank. "
+                    "USE_RULEBOOK is on but nothing will be injected. "
+                    "Copy state/rulebook.json from the other machine, or run "
+                    "`python -m c2f.rulebook --rebuild`.")
+            else:
+                log(f"  rulebook: {n_rules} rules")
         except Exception as e:
             log(f"  rulebook unavailable: {e}")
     if config.USE_PRECEDENT:
