@@ -38,6 +38,13 @@ TEAM_API_KEY = os.environ.get("TEAM_API_KEY", "").strip()
 TEAM_NAME = os.environ.get("TEAM_NAME", "").strip()
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "").strip()
 
+# Optional pool of keys (comma-separated) for round-robin rotation and
+# resilience. Falls back to the single primary key. Lets us spread load and
+# survive one key being rate-limited or exhausted mid-tournament.
+OPENAI_API_KEYS = [
+    k.strip() for k in os.environ.get("OPENAI_API_KEYS", "").split(",") if k.strip()
+] or ([OPENAI_API_KEY] if OPENAI_API_KEY else [])
+
 # ---------------------------------------------------------------- models
 # Measured 2026-08-22 on a 32k-token payload with a strict JSON schema:
 # gpt-5.4-mini 5.5s, gpt-5.4 5.3s at reasoning.effort="low".

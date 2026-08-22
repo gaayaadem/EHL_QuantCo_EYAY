@@ -16,6 +16,7 @@ the decision rule.
 """
 from __future__ import annotations
 
+import itertools
 import json
 import math
 from concurrent.futures import ThreadPoolExecutor
@@ -26,14 +27,27 @@ from openai import OpenAI
 from c2f import config
 from c2f.models import ExtractedInvoice, Posterior, RoundInput
 
-_client: OpenAI | None = None
+_clients: list[OpenAI] = []
+_rr = itertools.count()
+
+
+def _pool() -> list[OpenAI]:
+    global _clients
+    if not _clients:
+        keys = config.OPENAI_API_KEYS or [config.OPENAI_API_KEY]
+        _clients = [OpenAI(api_key=k, timeout=config.OPENAI_TIMEOUT_S) for k in keys]
+    return _clients
 
 
 def client() -> OpenAI:
-    global _client
-    if _client is None:
-        _client = OpenAI(api_key=config.OPENAI_API_KEY, timeout=config.OPENAI_TIMEOUT_S)
-    return _client
+    """Next client in round-robin rotation across the key pool.
+
+    Rotating per call spreads spend and load across all keys, and means one
+    exhausted or rate-limited key degrades throughput rather than failing a
+    whole round (the caller retries land on a different key).
+    """
+    pool = _pool()
+    return pool[next(_rr) % len(pool)]
 
 
 SYSTEM = """You are a senior German property & casualty claims adjuster.

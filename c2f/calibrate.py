@@ -40,11 +40,20 @@ DEFAULT_BIAS = -0.30
 DEFAULT_SPREAD = 1.30
 
 MIN_PAIRS_FOR_ERM = 25
-ONE_SIDED_MULT = 1.6      # for [lo, inf), treat t as log-uniform on [lo, 1.6*lo]
+BIAS_CAP = 0.15    # never trust the fit to charge >1.16x the model estimate
+BIAS_FLOOR = -0.45
+ONE_SIDED_MULT = 1.35     # for [lo, inf): grounded in the observed two-sided
+#: hi/lo median (1.34). At 1.6 the ERM objective chased phantom one-sided upside
+#: and recommended charging ABOVE the proven-fair floor (a/t_floor ~ 1.28). 1.35
+#: keeps it honest: it credits only the upside two-sided brackets actually show.
 
 #: Increments applied ON TOP of the calibration already in force, not absolutes.
+#: Extended to +0.6: with 70 paired rows the ERM optimum was pinned at the old
+#: +0.4 ceiling, i.e. the grid was hiding how conservative we still are. The
+#: live data (we charge 0.53x the t-floor vs the field's 0.67x) says the headroom
+#: is real, and overcharging carries no penalty, so let ERM reach for it.
 _BIAS_DELTA_GRID = [-0.4, -0.3, -0.2, -0.15, -0.1, -0.05, 0.0,
-                    0.05, 0.1, 0.15, 0.2, 0.3, 0.4]
+                    0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6]
 _SPREAD_DELTA_GRID = [0.8, 0.9, 1.0, 1.1, 1.25, 1.4]
 
 
@@ -148,9 +157,13 @@ def current(conn: sqlite3.Connection) -> tuple[float, float]:
 
     # Shrink toward the default while the sample is still small, so one odd
     # round cannot swing the whole strategy.
-    w = min(1.0, len(rows) / 120.0)
+    w = min(1.0, len(rows) / 90.0)
     bias = w * absolute[0] + (1 - w) * DEFAULT_BIAS
     spread = w * absolute[1] + (1 - w) * DEFAULT_SPREAD
+    # Hard safety rail: never let the fit push us to charge materially ABOVE the
+    # model's own estimate. +0.15 (=exp 1.16x) is the most aggression we trust
+    # from a few dozen brackets; below, we allow full conservatism.
+    bias = max(BIAS_FLOOR, min(BIAS_CAP, bias))
     return round(bias, 3), round(max(spread, 1.0), 3)
 
 
