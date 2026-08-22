@@ -124,15 +124,45 @@ def _truncate(text: str, limit: int) -> str:
     return f"{head}\n\n[... {len(text) - limit} chars elided ...]\n\n{tail}"
 
 
-def build_prompt(ri: RoundInput, invoice: ExtractedInvoice) -> str:
+def build_prompt(
+    ri: RoundInput,
+    invoice: ExtractedInvoice,
+    precedent_index=None,
+    rulebook: dict | None = None,
+) -> str:
+    """Assemble the valuation prompt.
+
+    `precedent_index` and `rulebook` are optional extra context built from our
+    own published outcomes. Passing neither - or leaving config.USE_PRECEDENT
+    off - reproduces the original prompt byte-for-byte, so the live path is
+    unchanged until the flag is deliberately flipped.
+    """
     lines = "\n".join(
         f"{it.index}. {it.description}  [quantity {it.qty:g} {it.unit}]"
         for it in invoice.items
     )
+
+    extra = ""
+    if (config.USE_RULEBOOK or config.USE_PRECEDENT) and (
+            precedent_index is not None or rulebook is not None):
+        from c2f import rulebook as rb
+        blocks = []
+        if rulebook is not None and config.USE_RULEBOOK:
+            rules = rb.render_rulebook_block(rulebook)
+            if rules:
+                blocks.append(rules)
+        if precedent_index is not None and config.USE_PRECEDENT:
+            prec = rb.render_precedent_block(precedent_index, invoice.items)
+            if prec:
+                blocks.append(prec)
+        if blocks:
+            extra = "\n\n" + "\n\n".join(blocks)
+
     return (
         f"DAMAGE DESCRIPTION\n{ri.description}\n\n"
         f"INSURANCE POLICY\n{_truncate(ri.policy_text, 60000)}\n\n"
-        f"INVOICE LINE ITEMS ({len(invoice.items)} items)\n{lines}\n\n"
+        f"INVOICE LINE ITEMS ({len(invoice.items)} items)\n{lines}"
+        f"{extra}\n\n"
         f"Return one entry for EVERY line item index listed above."
     )
 
@@ -143,12 +173,15 @@ def _valuate_once(
     model: str,
     effort: str,
     timeout: float,
+    precedent_index=None,
+    rulebook: dict | None = None,
 ) -> dict[int, dict]:
     resp = client().with_options(timeout=timeout).responses.create(
         model=model,
         input=[
             {"role": "system", "content": SYSTEM},
-            {"role": "user", "content": build_prompt(ri, invoice)},
+            {"role": "user", "content": build_prompt(
+                ri, invoice, precedent_index=precedent_index, rulebook=rulebook)},
         ],
         reasoning={"effort": effort},
         text={"format": {"type": "json_schema", "name": "valuation",
@@ -164,6 +197,8 @@ def valuate(
     model: str | None = None,
     effort: str | None = None,
     timeout: float | None = None,
+    precedent_index=None,
+    rulebook: dict | None = None,
 ) -> dict[int, dict]:
     """Value every line item. Returns {index: {covered_prob, t_point, t_low, ...}}.
 
@@ -181,7 +216,8 @@ def valuate(
     items = invoice.items
 
     if len(items) <= config.VALUATION_CHUNK_SIZE:
-        return _valuate_once(ri, invoice, model, effort, timeout)
+        return _valuate_once(ri, invoice, model, effort, timeout,
+                             precedent_index, rulebook)
 
     chunks = [
         ExtractedInvoice(items=items[i:i + config.VALUATION_CHUNK_SIZE])
@@ -190,7 +226,8 @@ def valuate(
     merged: dict[int, dict] = {}
     with ThreadPoolExecutor(max_workers=min(len(chunks), 6)) as ex:
         futs = [
-            ex.submit(_valuate_once, ri, ch, model, effort, timeout)
+            ex.submit(_valuate_once, ri, ch, model, effort, timeout,
+                      precedent_index, rulebook)
             for ch in chunks
         ]
         for fut in futs:

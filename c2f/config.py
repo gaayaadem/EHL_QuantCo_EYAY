@@ -117,6 +117,26 @@ PRIOR_SIGMA_LOG_UNKNOWN = 0.90   # sigma for category "unknown"
 # matching may sharpen enough to pay. Re-validate with state/nbdecide.py.
 USE_NEIGHBOUR_PRIOR = False
 
+# --- precedent / rulebook injection ---------------------------------------
+# Feed our own published outcomes back into the valuation prompt: a small
+# induced rulebook plus the k nearest past line items WITH their recovered
+# brackets. Distinct from the (disabled) neighbour prior, which blended a number
+# into the posterior after the fact; this changes the model's INPUT so it can
+# reason about which precedent applies and scale it by quantity.
+# Leave-one-game-out over 8 games / 132 labelled items decided these
+# separately, because they behave differently:
+#
+#   rulebook only : coverage 85% (unchanged), income +2.9%, bracket hit 17->25%
+#   + precedent   : coverage 85% -> 77%,      income +6.5%, bracket hit 26%
+#
+# The rulebook is a strict improvement, so it is ON. Per-item precedent buys
+# another ~3.6% of charge income but regresses coverage by 8 points, and a
+# coverage error also forces b = 0 (33rd-percentile rule), whose wrongful-
+# rejection cost the income metric does NOT capture - that exact mechanism cost
+# ~7.5k on a single line item in game 20. Not worth it on this evidence.
+USE_RULEBOOK = True
+USE_PRECEDENT = False
+
 # Probability mass we put on "this item is not covered at all" (t = 0) when the
 # policy analysis is uncertain. A covered-item posterior is mixed with a spike at 0.
 UNCOVERED_PRIOR = 0.15

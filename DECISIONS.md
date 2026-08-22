@@ -290,3 +290,61 @@ clear of the kitchen"). Note the policy's 7.1.5 text says an item does *not* fal
 outside cover "because of the room it serves" - so the driver is something else
 (likely appliance-vs-fixed-building-services), and the model reads the clause and
 concludes "covered". The empirical pattern beats the literal reading.
+
+## Prompt-level context injection (rulebook + precedent)
+
+### The premise changed before the work started
+
+The upgrade was motivated by "coverage is the dominant error, on terse line
+items". That was true when measured, but is **no longer true**:
+
+| window | items proven covered | coverage errors | forfeited |
+| --- | --- | --- | --- |
+| games 13-23 (neighbour prior ON) | 82 | 24 (29%) | 17,286 |
+| games 24-29 (neighbour prior OFF) | 37 | 2 (5%) | 845 |
+
+Disabling the neighbour prior after game 23 fixed the coverage problem outright:
+it was the *cause*, not a symptom. The earlier 25%-coverage-error diagnosis was
+measured on data dominated by the pre-disable period.
+
+Current loss decomposition (games 24-29, items proven covered, n=37):
+
+- charged at/above the floor, no loss: 13
+- undercharged, COVERAGE error: 2 items, **845** forfeited
+- undercharged, VALUE error: 22 items, **35,929** forfeited
+
+So value error is now **97.7%** of forfeited income, and it lands on
+well-described, correctly-covered lines - the opposite of the terse-line
+hypothesis. Worst misses: "Indoor leak detection" charged 145 vs floor 471;
+"Skilled worker hours" charged 667 vs floor 980. Both have strong precedent
+(leak detection observed 9x in 298-875; skilled labour ~70-95/hour over 21
+observations), so the work was redirected from coverage to VALUE.
+
+### Result: rulebook ON, per-item precedent OFF
+
+Leave-one-game-out over 8 games / 132 labelled items, brackets scored with
+`exclude={TEAM_NAME}`:
+
+| config | coverage acc | income | bracket hit | sd(log pred) |
+| --- | --- | --- | --- | --- |
+| baseline | 85% | - | 17% | 1.288 |
+| **rulebook only** | **85%** | **+2.9%** | **25%** | 1.237 |
+| + per-item precedent | 77% | +6.5% | 26% | 1.301 |
+| + precedent, "value only" framing | 87% | **-6.6%** | 23% | 1.285 |
+
+- **Rulebook is a strict improvement**: income up, bracket hit rate up 8 points,
+  coverage unchanged, +2.6% prompt tokens, no latency cost. Enabled
+  (`USE_RULEBOOK = True`).
+- **Precedent is not taken.** It buys ~3.6% more charge income but costs 8
+  points of coverage accuracy, and a coverage error also forces `b = 0` via the
+  33rd-percentile rule - a cost the income metric does not measure, and the
+  exact mechanism that cost ~7.5k on one line item in game 20.
+- Trying to fix that by telling the model "use precedent for value only, judge
+  coverage from the policy" DID repair coverage (87%, best of all) but destroyed
+  the income gain (-6.6%): the model discounted the precedent for valuation too.
+  A sharper separation is needed before precedent is worth revisiting.
+- Prediction sd did NOT collapse (1.288 -> 1.237/1.301), so the model is
+  reasoning about the context rather than copying it.
+
+`USE_RULEBOOK` and `USE_PRECEDENT` are separate flags; with both off,
+`build_prompt` is byte-identical to before.

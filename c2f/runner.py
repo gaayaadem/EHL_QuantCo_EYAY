@@ -153,15 +153,36 @@ def play(game_id: int, start_time: dt.datetime, dry_run: bool = False) -> None:
         except Exception as e:
             log(f"  neighbour index unavailable: {e}")
 
+    # Extra prompt context built from our own published outcomes. Loading is
+    # wrapped because a missing or malformed rulebook must never cost a round.
+    book = prec_index = None
+    if config.USE_RULEBOOK:
+        try:
+            from c2f import rulebook as rb
+            book = rb.load_rulebook()
+            n_rules = len(book.get("induced", [])) + len(book.get("handwritten", []))
+            log(f"  rulebook: {n_rules} rules")
+        except Exception as e:
+            log(f"  rulebook unavailable: {e}")
+    if config.USE_PRECEDENT:
+        try:
+            from c2f import rulebook as rb
+            prec_index = rb.build_index(rb.load_corpus())
+            log(f"  precedent index: {len(prec_index)} labelled past line items")
+        except Exception as e:
+            log(f"  precedent index unavailable: {e}")
+
     # ---- fast + refined in parallel ---------------------------------------
     with cf.ThreadPoolExecutor(max_workers=2) as ex:
         fut_fast = ex.submit(
             valuate.valuate, ri, invoice,
             config.MODEL_INVOICE, "low", config.OPENAI_TIMEOUT_S,
+            prec_index, book,
         )
         fut_ref = ex.submit(
             valuate.valuate, ri, invoice,
             config.MODEL_POLICY, config.REASONING_EFFORT, config.OPENAI_TIMEOUT_S + 15,
+            prec_index, book,
         )
 
         # Submit as soon as either model lands, then upgrade to the ensemble of
