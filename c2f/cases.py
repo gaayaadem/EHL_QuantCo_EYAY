@@ -155,7 +155,36 @@ def parse_invoice_pdf(pdf_path: Path) -> ExtractedInvoice:
         prev = best.get(it.index)
         if prev is None or len(it.description) > len(prev.description):
             best[it.index] = it
+
+    if not best:
+        # The column geometry did not match. Rather than submit nothing for the
+        # whole round, fall back to a looser line-oriented scan. A wrong
+        # description still gets priced; a missing line item scores zero.
+        return _fallback_parse(pdf_path)
     return ExtractedInvoice(items=[best[i] for i in sorted(best)])
+
+
+_LOOSE_RE = re.compile(r"^\s*(\d{1,3})[.)]?\s+(\S.*?)\s*$")
+
+
+def _fallback_parse(pdf_path: Path) -> ExtractedInvoice:
+    """Layout-independent last resort: any line starting with an integer."""
+    items: dict[int, LineItem] = {}
+    with pdfplumber.open(pdf_path) as pdf:
+        for page in pdf.pages:
+            for line in (page.extract_text() or "").splitlines():
+                m = _LOOSE_RE.match(line)
+                if not m:
+                    continue
+                idx = int(m.group(1))
+                if not 1 <= idx <= 200 or idx in items:
+                    continue
+                rest = m.group(2)
+                qty = _num(rest.split()[-2]) if len(rest.split()) > 1 else None
+                items[idx] = LineItem(
+                    index=idx, description=rest, qty=qty or 1.0, unit="", raw=line
+                )
+    return ExtractedInvoice(items=[items[i] for i in sorted(items)])
 
 
 def _num(s: str) -> float | None:
