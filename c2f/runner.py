@@ -492,9 +492,12 @@ def main_loop(dry_run: bool = False) -> None:
         except Exception:
             log("!! round crashed:\n" + traceback.format_exc())
 
-        # Harvest the previous game's public results while we wait.
+        # Harvest the previous game's public results while we wait. Also catch
+        # up on any recent game whose harvest failed (e.g. a connection reset):
+        # without this a transient network error silently and permanently drops
+        # that game's brackets from the calibration and precedent data.
         try:
-            _harvest(gid - 1)
+            _harvest_missing(gid - 1)
         except Exception as e:
             log(f"harvest failed: {e}")
 
@@ -504,6 +507,19 @@ def main_loop(dry_run: bool = False) -> None:
             refresh_calibration(store.connect())
         except Exception as e:
             log(f"calibration refresh failed: {e}")
+
+
+def _harvest_missing(upto: int, window: int = 5) -> None:
+    """Harvest `upto` plus any of the previous `window` games with no brackets.
+
+    Bounded so a bracket-less null round only costs a bounded re-check, and a
+    long-dead game is not chased forever.
+    """
+    conn = store.connect()
+    have = {r[0] for r in conn.execute("SELECT DISTINCT game_id FROM brackets")}
+    for g in range(max(1, upto - window), upto + 1):
+        if g not in have:
+            _harvest(g)
 
 
 def _harvest(game_id: int) -> None:

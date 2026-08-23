@@ -209,7 +209,17 @@ USE_PRECEDENT = False
 # every sub-window (+12,606 / +4,239 / +24,927). k = 1.0 earns more but doubles
 # the crossings, so 0.8 is the conservative setting.
 USE_PRECEDENT_FLOOR = True
-PRECEDENT_FLOOR_K = 0.8
+# Stepped 0.8 -> 0.9 -> 1.0, each notch validated on both windows before
+# shipping. Sweep (uplift/floors/gate rebuilt from stored posteriors, corrected
+# cost accounting), NET vs k=0.8:
+#     k=0.9   +9,120 (games 55-70)   +30,012 (games 71-87)
+#     k=1.0  +20,357                 +76,732
+# Live confirmation of the 0.9 step: charge/floor went 0.78 -> 0.92 -> 0.89 over
+# games 87-89 with 1 fraud crossing in 26 items and 942 of accepted-fraud cost.
+# k=1.0 targets the bucket where the leader actually beats us: covered items
+# with a bracket centre of 200-800, where we sit at charge/floor 0.79 with
+# 104,491 of income headroom and 81% of those items have an exact precedent.
+PRECEDENT_FLOOR_K = 1.0
 
 # The same floor is applied to b. Games 75/76 lost 27,007 and 13,447 to
 # WRONGFUL-REJECTION penalties against only 5,198 and 0 of accepted fraud - the
