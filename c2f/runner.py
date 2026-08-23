@@ -251,6 +251,24 @@ def play(game_id: int, start_time: dt.datetime, dry_run: bool = False) -> None:
     })
 
 
+def due_game(schedule: list[dict], played: set[int]) -> dict | None:
+    """The soonest game we still owe a submission, including one already running.
+
+    api.next_game() only ever returns games that have NOT started, so the moment
+    a start instant passes the round becomes invisible. If the schedule fetch
+    happens to fail in those last seconds the round is skipped in silence - that
+    is how games 39 and 49 were lost. A round stays playable until its submit
+    window closes, so a game that started seconds ago is still worth entering.
+    """
+    now = _now()
+    due = [
+        g for g in schedule
+        if g["id"] not in played and g["id"] != 0
+        and (now - api._parse(g["start_time"])).total_seconds() <= config.LATE_ENTRY_S
+    ]
+    return min(due, key=lambda g: api._parse(g["start_time"])) if due else None
+
+
 def _opponent_count() -> int:
     try:
         return max(1, len(oracle.standings()) - 1)
@@ -380,26 +398,56 @@ def main_loop(dry_run: bool = False) -> None:
     except Exception as e:
         log(f"initial calibration failed: {e}")
     played: set[int] = set()
+    missed: set[int] = set()
+    started_at = _now()
+    #: Last schedule we successfully fetched. The schedule is fixed for the
+    #: tournament, so a stale copy is far better than losing a round to a
+    #: transient network failure.
+    schedule: list[dict] = []
 
     while True:
+        fresh = True
         try:
-            game = api.next_game()
+            schedule = api.list_games()
         except Exception as e:
-            log(f"schedule fetch failed: {e}")
+            fresh = False
+            log(f"schedule fetch failed: {e}"
+                + ("; using cached schedule" if schedule else ""))
+            if not schedule:
+                time.sleep(config.SCHEDULE_POLL_S)
+                continue
+
+        # Say so when a round goes by unplayed. A zero on the leaderboard is
+        # otherwise indistinguishable from a round we played badly, and the
+        # usual cause - the connection being down across the whole 60s window -
+        # leaves no other trace in our own logs.
+        for g in schedule:
+            if g["id"] in played or g["id"] in missed or g["id"] == 0:
+                continue
+            g_start = api._parse(g["start_time"])
+            age = (_now() - g_start).total_seconds()
+            if age > config.LATE_ENTRY_S and g_start > started_at:
+                missed.add(g["id"])
+                log(f"!! MISSED game {g['id']} - started {age:.0f}s ago, never "
+                    f"played. Nothing was submitted, so every line item scores "
+                    f"charge 0 / accept 0 (no income, 1.5x penalty on fair claims).")
+
+        game = due_game(schedule, played)
+        if game is None:
+            # Only trust an empty result from a schedule we just fetched: a
+            # stale cache cannot know about games added since.
+            if fresh:
+                log("no upcoming games; tournament over")
+                return
             time.sleep(config.SCHEDULE_POLL_S)
             continue
-
-        if game is None:
-            log("no upcoming games; tournament over")
-            return
 
         gid = game["id"]
         start = api._parse(game["start_time"])
         wait = (start - _now()).total_seconds()
 
-        if gid in played:
-            time.sleep(min(config.SCHEDULE_POLL_S, max(1.0, wait)))
-            continue
+        if wait < 0:
+            log(f"!! game {gid} already started {-wait:.0f}s ago - entering late")
 
         if wait > config.PRE_ARM_S:
             log(f"next game {gid} in {wait:.0f}s")

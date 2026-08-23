@@ -27,6 +27,11 @@ MIN_BACKOFF = 5.0
 MAX_BACKOFF = 120.0
 #: A run shorter than this counts as a crash loop and escalates the backoff.
 HEALTHY_RUN_S = 300.0
+#: Liveness: the runner logs at least every ~30s in every state (schedule
+#: polls, round stages, harvest/calibration). If runner.log stops advancing for
+#: this long the process is hung (e.g. a blocking call with no timeout), which
+#: proc.wait() alone can never detect. Kill it and let the loop restart it.
+STALL_S = 300.0
 
 
 def log(msg: str) -> None:
@@ -53,7 +58,21 @@ def main() -> int:
                 cwd=ROOT, stdout=out, stderr=subprocess.STDOUT,
             )
             log(f"runner started (pid {proc.pid})")
-            code = proc.wait()
+            while True:
+                try:
+                    code = proc.wait(timeout=15.0)
+                    break
+                except subprocess.TimeoutExpired:
+                    try:
+                        stale = time.time() - RUNNER_LOG.stat().st_mtime
+                    except OSError:
+                        continue
+                    if stale > STALL_S:
+                        log(f"runner silent for {stale:.0f}s (limit {STALL_S:.0f}s); "
+                            f"killing hung pid {proc.pid}")
+                        proc.kill()
+                        code = proc.wait()
+                        break
 
         ran = time.time() - started
         if code == 0 and ran > HEALTHY_RUN_S:

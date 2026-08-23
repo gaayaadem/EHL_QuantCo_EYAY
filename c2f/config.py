@@ -90,6 +90,13 @@ T_BACKUP_WATCHDOG = 38.0    # backup must be finished before the primary confirm
 SCHEDULE_POLL_S = 20.0     # how often to refresh the game schedule
 PRE_ARM_S = 30.0           # spin up the round worker this long before start_time
 CLOCK_SKEW_GUARD_S = 0.5   # assume our clock may be this far ahead of the server
+#: How far into a round we will still enter it. A round we sit out is not
+#: neutral: omitted line items default to charge 0 / accept 0, so we earn
+#: nothing AND reject every fair charge at the 1.5x penalty. That cost 11,652 in
+#: game 39 and 14,090 in game 49, both lost to a schedule fetch that failed in
+#: the last seconds before the start. Entering late still gets the blind stage
+#: in, which is worth far more than nothing.
+LATE_ENTRY_S = 45.0
 
 # ---------------------------------------------------------------- game rules
 # From GAME_DESCRIPTION.md. These are facts, not tunables.
