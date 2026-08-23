@@ -128,10 +128,27 @@ CHARGE_GRID_N = 481
 # split windows so it does not repeat the regime-dependent bias mistake:
 # replayed income at gamma=1.05 was +13,383 on games 44-58 AND +7,132 on games
 # 59-73 (+20,515 combined, fraud crossings +5 of 293 items). gamma=1.10 flips
-# negative (-7,140) on the early window, so 1.05 is the largest regime-robust
+# RAISED TO 1.10 after re-running the sweep with the precedent floors and the
+# coverage gate live (the sweep below predated both, so it no longer described
+# the pipeline). Decisions rebuilt from the stored posterior, NET vs gamma=1.00:
+#     gamma   games 55-70   games 71-82   combined
+#     1.05        -637         +6,058      +5,421
+#     1.10      +2,869        +10,866     +13,736
+#     1.15      +5,790         +8,183     +13,972
+#     1.20     +10,977         -7,439      +3,538   <- regime-dependent, rejected
+# 1.10 and 1.15 both clear the both-windows-positive bar; 1.10 wins the RECENT
+# window, which is the regime we are in. Why the margin is the right lever at
+# all: a/floor = 0.76 decomposes as model accuracy (median/floor = 0.92) x rule
+# margin (a/median = 0.77), so the under-charging is the rule giving away its own
+# median, not the model being wrong. Across the corpus under-charging forfeits
+# 591k against 315k forfeited to over-charging, and items landing at 0.8-1.0 of
+# floor earn 9,577 each against 3,697 for items below 0.6.
+#
+# Original 1.05 finding, kept for the record: gamma=1.10 measured
+# negative (-7,140) on the early window, so 1.05 was the largest regime-robust
 # setting. The replay ignores accepted-fraud income on crossed charges, so this
 # estimate is conservative.
-CHARGE_UPLIFT = 1.05
+CHARGE_UPLIFT = 1.10
 
 # Safety rails while the price book is still cold.
 BLIND_CHARGE_EUR = 150.0      # flat a used by the T+2s blind submission
@@ -174,6 +191,52 @@ USE_NEIGHBOUR_PRIOR = False
 # ~7.5k on a single line item in game 20. Not worth it on this evidence.
 USE_RULEBOOK = True
 USE_PRECEDENT = False
+
+# --- precedent as a charge FLOOR (not as prompt text) ----------------------
+# Re-measured the disabled precedent injection on games 71-75 with the corpus
+# restricted to earlier games and the "use for value only" guard in place:
+#   precedent OFF  value log-dist 0.424   coverage false-neg 18/63 (29%)
+#   precedent ON   value log-dist 0.368   coverage false-neg 24/63 (38%)
+# So the original decision stands - it does help value, but it still poisons
+# the coverage call even when told not to, and a coverage false-negative forces
+# b = 0 and pays 1.5x on every fair charge. USE_PRECEDENT stays off.
+#
+# The same evidence applied AFTER the decision rule cannot touch coverage at
+# all, because the model never sees it. If this exact line description has been
+# settled in an earlier game, never charge far below what that work proved to
+# be worth. Replay on games 55-75 (206 items, 56% with an exact prior-game
+# match) at k = 0.8: +41,772 income for 4 new fraud crossings, positive in
+# every sub-window (+12,606 / +4,239 / +24,927). k = 1.0 earns more but doubles
+# the crossings, so 0.8 is the conservative setting.
+USE_PRECEDENT_FLOOR = True
+PRECEDENT_FLOOR_K = 0.8
+
+# The same floor is applied to b. Games 75/76 lost 27,007 and 13,447 to
+# WRONGFUL-REJECTION penalties against only 5,198 and 0 of accepted fraud - the
+# damage is b sitting under the truth, not b sitting over it. A charge below a
+# level this exact line has already proven to be worth is almost certainly fair,
+# so rejecting it just buys the 1.5x penalty. Replay on games 55-77 against
+# every real opponent charge, k = 0.8: cost -26,962 with accepted fraud
+# UNCHANGED (44,494 at every k tested, because the newly accepted charges all
+# sat below the proven floor). k = 0.9 saves more still; 0.8 keeps a margin for
+# the case where the same wording carries a much smaller quantity (g26 vs g37
+# tiles differed 20x on near-identical text).
+USE_PRECEDENT_B_FLOOR = True
+
+# Only apply either floor when the model believes the item is actually covered.
+# A precedent says what this KIND of work has been worth; whether it is covered
+# is a property of THIS case's policy, and letting a cross-case price override a
+# case-specific coverage judgement is what cost us game 80: the floor helped on
+# every item the model believed covered (p_cov 0.62-0.96: +815, +2345, +1344)
+# and hurt on every item it doubted (p_cov 0.12-0.17: -138, -1793, -3089).
+# Replay games 55-80 with decisions rebuilt from the stored posterior, floor on
+# both sides, NET vs no floor at all:
+#   gate 0.00 (ungated)  +63,437   accepted-fraud cost 81,006
+#   gate 0.50            +75,237   accepted-fraud cost 59,234
+# and gate 0.50 wins in BOTH sub-windows (55-70: +17,414 vs +14,380;
+# 71-80: +57,823 vs +49,058), so this is a strict improvement on the ungated
+# floor rather than a regime bet. It only ever makes the floor fire less often.
+PRECEDENT_FLOOR_MIN_PCOV = 0.5
 
 # Probability mass we put on "this item is not covered at all" (t = 0) when the
 # policy analysis is uncertain. A covered-item posterior is mixed with a spike at 0.

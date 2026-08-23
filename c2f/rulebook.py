@@ -83,6 +83,33 @@ def load_corpus(exclude_game: int | None = None) -> list[dict]:
     return rows
 
 
+def _norm_desc(d: str) -> str:
+    return " ".join(d.lower().split())
+
+
+def precedent_floors() -> dict[str, float]:
+    """{normalised line description: median proven floor} from settled games.
+
+    Applied by the runner as a post-hoc floor on the charge, never injected
+    into the prompt - see config.USE_PRECEDENT_FLOOR for the A/B that decided
+    that split. Brackets are only harvested for games already played, so this
+    can never see the round being priced.
+    """
+    conn = _ro_conn()
+    rows = conn.execute(
+        """SELECT li.description, b.lo
+           FROM brackets b JOIN line_items li
+             ON li.game_id = b.game_id AND li.idx = b.idx
+           WHERE b.lo > 0"""
+    ).fetchall()
+    conn.close()
+    agg: dict[str, list[float]] = {}
+    for r in rows:
+        if r["description"]:
+            agg.setdefault(_norm_desc(r["description"]), []).append(float(r["lo"]))
+    return {k: sorted(v)[len(v) // 2] for k, v in agg.items()}
+
+
 def build_index(corpus: list[dict]) -> list[tuple[frozenset[str], dict]]:
     return [(neighbors.tokens(r["description"]), r) for r in corpus
             if r["description"]]

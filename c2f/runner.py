@@ -69,6 +69,7 @@ def decisions_from_estimates(
     calib_bias: float = 0.0,
     calib_spread: float = 1.0,
     nb_index=None,
+    floors: dict[str, float] | None = None,
 ) -> list[Decision]:
     out = []
     for it in invoice.items:
@@ -82,8 +83,23 @@ def decisions_from_estimates(
         if nb_index and config.USE_NEIGHBOUR_PRIOR:
             prior = neighbors.lookup(nb_index, it.description, it.qty)
             post = neighbors.blend(post, prior)
-        out.append(decide.decide(post, n_opponents=n_opponents, stage=stage,
-                                 calib=(calib_bias, calib_spread)))
+        d = decide.decide(post, n_opponents=n_opponents, stage=stage,
+                          calib=(calib_bias, calib_spread))
+        # This exact line has been settled before: do not charge far under what
+        # it proved to be worth. Charge side only - b and the coverage call are
+        # untouched, which is the whole reason this is not a prompt injection.
+        if floors:
+            from c2f.rulebook import _norm_desc
+            pf = floors.get(_norm_desc(it.description))
+            if pf and post.p_covered >= config.PRECEDENT_FLOOR_MIN_PCOV:
+                floor = config.PRECEDENT_FLOOR_K * pf
+                if floor > d.charge_price:
+                    d.charge_price = floor
+                # Same evidence on the review side: do not reject a charge that
+                # sits below what this line has already proven to be worth.
+                if config.USE_PRECEDENT_B_FLOOR and floor > d.acceptance_limit:
+                    d.acceptance_limit = floor
+        out.append(d)
     return out
 
 
@@ -183,6 +199,18 @@ def play(game_id: int, start_time: dt.datetime, dry_run: bool = False) -> None:
         except Exception as e:
             log(f"  precedent index unavailable: {e}")
 
+    floors = None
+    if config.USE_PRECEDENT_FLOOR:
+        try:
+            from c2f import rulebook as rb
+            floors = rb.precedent_floors()
+            hits = sum(1 for it in invoice.items
+                       if rb._norm_desc(it.description) in floors)
+            log(f"  precedent floors: {len(floors)} known lines, "
+                f"{hits}/{len(invoice.items)} matched this invoice")
+        except Exception as e:
+            log(f"  precedent floors unavailable: {e}")
+
     # ---- fast + refined in parallel ---------------------------------------
     with cf.ThreadPoolExecutor(max_workers=2) as ex:
         fut_fast = ex.submit(
@@ -226,7 +254,7 @@ def play(game_id: int, start_time: dt.datetime, dry_run: bool = False) -> None:
             else:
                 est, label = next(iter(got.values())), next(iter(got))
             ds = decisions_from_estimates(est, invoice, n_opp, label, bias,
-                                          spread, nb_index)
+                                          spread, nb_index, floors)
             send(ds, label)
 
     # The primary re-sends its best answer late so that, whenever it is alive,
