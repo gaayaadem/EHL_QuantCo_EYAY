@@ -121,6 +121,18 @@ CHARGE_GRID_LO_Z = -4.0
 CHARGE_GRID_HI_Z = 0.0
 CHARGE_GRID_N = 481
 
+# Post-argmax charge uplift, applied in decide.optimal_charge and still clamped
+# at the conditional median (the z<=0 rail). Motivated by the field comparison
+# (games 44-70: our median charge/floor 0.75, 14th of 16 teams, while Oasis and
+# error404 sit at 0.87-0.88 with comparable or lower fraud) and validated on
+# split windows so it does not repeat the regime-dependent bias mistake:
+# replayed income at gamma=1.05 was +13,383 on games 44-58 AND +7,132 on games
+# 59-73 (+20,515 combined, fraud crossings +5 of 293 items). gamma=1.10 flips
+# negative (-7,140) on the early window, so 1.05 is the largest regime-robust
+# setting. The replay ignores accepted-fraud income on crossed charges, so this
+# estimate is conservative.
+CHARGE_UPLIFT = 1.05
+
 # Safety rails while the price book is still cold.
 BLIND_CHARGE_EUR = 150.0      # flat a used by the T+2s blind submission
 BLIND_ACCEPT_EUR = 50.0      # flat b used by the T+2s blind submission

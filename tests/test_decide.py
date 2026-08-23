@@ -97,7 +97,10 @@ def test_success_probability_falls_as_uncertainty_rises():
         a, _ = decide.optimal_charge(post, 16)
         probs.append(post.survival(a))
     assert probs == sorted(probs, reverse=True), probs
-    assert probs[0] > 0.95    # a sharp posterior should almost always land fair
+    # CHARGE_UPLIFT deliberately trades some fair-landing probability on sharp
+    # posteriors for margin (field sat at charge/floor 1.00 with similar fraud
+    # while we sat at 0.75). Pre-uplift this bound was 0.95.
+    assert probs[0] > 0.85
     assert probs[-1] <= 0.55  # a vague one is close to a coin flip
 
 

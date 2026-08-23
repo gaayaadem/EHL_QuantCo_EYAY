@@ -100,6 +100,9 @@ def optimal_charge(
         r = expected_revenue(a, post, n_opponents, accept_frac=f)
         if r > best_r:
             best_a, best_r = a, r
+    # Walk the charge toward the proven-floor level the field supports, without
+    # ever crossing the conditional median (the same rail the grid enforces).
+    best_a = min(best_a * config.CHARGE_UPLIFT, math.exp(post.mu_log))
     return best_a, best_r
 
 
